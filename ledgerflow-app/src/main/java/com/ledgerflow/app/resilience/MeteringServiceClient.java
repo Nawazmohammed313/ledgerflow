@@ -1,5 +1,6 @@
 package com.ledgerflow.app.resilience;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;
 import org.slf4j.Logger;
@@ -48,6 +49,7 @@ public class MeteringServiceClient {
   private final long backoffBaseMillis;
   private final String serviceToken;
 
+    @Autowired
   public MeteringServiceClient(
       @Value("${ledgerflow.metering.base-url:http://localhost:8081}") String baseUrl,
       @Value("${ledgerflow.metering.connect-timeout-ms:500}") int connectTimeoutMs,
