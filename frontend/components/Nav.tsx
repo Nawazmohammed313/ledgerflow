@@ -9,7 +9,6 @@ const LINKS = [
   { href: "/reconciliation", label: "Reconciliation" },
   { href: "/exceptions", label: "Exceptions" },
   { href: "/ledger", label: "Ledger" },
-  { href: "/login", label: "Sign in" },
 ];
 
 /**

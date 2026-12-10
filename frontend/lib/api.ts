@@ -6,7 +6,7 @@ import type {
   MatchResult,
   Subscription,
 } from "./types";
-import { API_BASE as BASE, clearTokens, getToken, refreshTokens } from "./auth";
+import { API_BASE as BASE } from "./auth";
 
 /** Error carrying the HTTP status so pages can explain 401/403/404 distinctly. */
 export class ApiError extends Error {
@@ -14,7 +14,7 @@ export class ApiError extends Error {
   constructor(path: string, status: number) {
     super(
       status === 401
-        ? `API ${path} needs a valid sign-in (HTTP 401). Your session may have expired — sign in again on /login.`
+    ? "API " + path + " returned HTTP 401."
         : status === 403
           ? `API ${path} forbade this action (HTTP 403). Your role cannot do this — see the endpoint matrix in SECURITY.md.`
           : `API ${path} failed: HTTP ${status}`,
@@ -23,24 +23,13 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const token = getToken();
-  if (token) headers["Authorization"] = `Bearer ${token}`;
   const res = await fetch(`${BASE}${path}`, {
     ...init,
     headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
     cache: "no-store",
   });
-  if (res.status === 401 && !retried) {
-    // Access token expired (15 min): rotate the refresh token once and retry.
-    // If rotation fails the session is dead — clear it and send the user to sign in.
-    if (await refreshTokens()) return request<T>(path, init, true);
-    clearTokens();
-    if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-      window.location.href = "/login";
-    }
-  }
   if (!res.ok) throw new ApiError(path, res.status);
   if (res.status === 204) return undefined as T;
   const text = await res.text();

@@ -198,6 +198,9 @@ public class SecurityConfig {
             auth ->
                 auth.requestMatchers(
                         "/actuator/health",
+      // TEMPORARY (demo): sign-in removed, API is public. To re-add auth, move /api/v1/** back to the authenticated matcher and re-enable the JWT resource server below.
+      "/api/v1/**",
+      "/actuator/health/**",
                         "/actuator/info",
                         "/.well-known/jwks.json",
                         // OpenAPI docs describe the API surface (no data). Public by
@@ -212,7 +215,6 @@ public class SecurityConfig {
                         "/auth/oidc/config")
                     .permitAll()
                     .requestMatchers(
-                        "/api/v1/**",
                         "/auth/sessions",
                         "/auth/logout",
                         "/auth/logout-all",
@@ -221,9 +223,10 @@ public class SecurityConfig {
                     .authenticated()
                     .anyRequest()
                     .denyAll())
-        .oauth2ResourceServer(
-            oauth ->
-                oauth.jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(converter)));
+        ; // TEMPORARY (demo): JWT resource server disabled while sign-in is removed. To re-enable auth, replace this semicolon with the commented-out block below.
+            // .oauth2ResourceServer(
+    //   oauth ->
+                //     oauth.jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(converter)));
     return http.build();
   }
 
