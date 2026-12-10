@@ -57,7 +57,11 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * controllers for authorisation.
  */
 @Configuration
-@EnableMethodSecurity
+// TEMPORARY (demo): method security disabled while sign-in is removed,
+// so the @PreAuthorize("isAuthenticated()") checks on the controllers do
+// not block unauthenticated demo access. To re-add auth, uncomment the
+// @EnableMethodSecurity annotation below.
+// @EnableMethodSecurity
 @EnableConfigurationProperties(AuthProperties.class)
 public class SecurityConfig {
 
