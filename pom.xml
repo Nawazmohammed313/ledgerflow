@@ -1,0 +1,223 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- LedgerFlow — original project. No code copied from any other billing system. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.ledgerflow</groupId>
+  <artifactId>ledgerflow-parent</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <name>LedgerFlow (parent)</name>
+  <description>Original event-driven subscription billing + payment reconciliation platform.</description>
+
+  <modules>
+    <module>billing-core</module>
+    <module>ledger</module>
+    <module>invoicing</module>
+    <module>reconciliation</module>
+    <module>metering</module>
+    <module>metering-service</module>
+    <module>ledgerflow-app</module>
+  </modules>
+
+  <properties>
+    <java.version>21</java.version>
+    <maven.compiler.source>21</maven.compiler.source>
+    <maven.compiler.target>21</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <spring-boot.version>3.3.5</spring-boot.version>
+    <springdoc.version>2.6.0</springdoc.version>
+    <testcontainers.version>1.20.1</testcontainers.version>
+    <spotless.version>2.44.0</spotless.version>
+    <jacoco.version>0.8.12</jacoco.version>
+    <sonar.maven.plugin.version>3.11.0.4183</sonar.maven.plugin.version>
+    <!-- SonarQube / SonarCloud (docs/SONAR.md). The Maven plugin analyses
+         the Java sources; the repo-wide scan (Java + TypeScript) runs in CI via sonar-scanner, driven by
+         sonar-project.properties. sonar.host.url defaults to a local
+         SonarQube (docker compose (profile "sonar") up -d sonarqube);
+         SonarCloud overrides it with -Dsonar.host.url=https://sonarcloud.io
+         -Dsonar.organization=nawazmohammed313 and a SONAR_TOKEN secret.
+         No token is ever committed — see .env.example. -->
+    <sonar.projectKey>Nawazmohammed313_ledgerflow</sonar.projectKey>
+    <sonar.projectName>LedgerFlow</sonar.projectName>
+    <sonar.organization>nawazmohammed313</sonar.organization>
+    <sonar.host.url>http://localhost:9000</sonar.host.url>
+    <sonar.sourceEncoding>UTF-8</sonar.sourceEncoding>
+    <sonar.coverage.jacoco.xmlReportPaths>target/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+    <sonar.exclusions>**/node_modules/**,**/.next/**,**/target/**,**/generated/**,frontend/next-env.d.ts</sonar.exclusions>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>${spring-boot.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.testcontainers</groupId>
+        <artifactId>testcontainers-bom</artifactId>
+        <version>${testcontainers.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <!-- OpenAPI (springdoc-openapi): annotations for every module, so the
+           @Tag / @Operation annotations on the library controllers compile;
+           the UI starter itself is only on the ledgerflow-app classpath. -->
+      <dependency>
+        <groupId>org.springdoc</groupId>
+        <artifactId>springdoc-openapi-starter-webmvc-api</artifactId>
+        <version>${springdoc.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springdoc</groupId>
+        <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        <version>${springdoc.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.ledgerflow</groupId>
+        <artifactId>billing-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.ledgerflow</groupId>
+        <artifactId>ledger</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.ledgerflow</groupId>
+        <artifactId>invoicing</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.ledgerflow</groupId>
+        <artifactId>reconciliation</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.ledgerflow</groupId>
+        <artifactId>metering</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <!-- Security starters for every module: the @PreAuthorize annotations
+       on the controllers need spring-security at compile time, and the
+       app module runs the OAuth2 JWT resource server. -->
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-security</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
+    </dependency>
+    <!-- OpenAPI annotations for every module (see dependencyManagement):
+         the UI starter is only a ledgerflow-app dependency. -->
+    <dependency>
+      <groupId>org.springdoc</groupId>
+      <artifactId>springdoc-openapi-starter-webmvc-api</artifactId>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.2</version>
+      </plugin>
+      <plugin>
+        <!-- Formatting is a quality gate, not a preference: google-java-format
+             (2-space, 100-col) plus unused-import removal. Run
+             `mvn spotless:apply` before pushing; `spotless:check` runs on
+             every build (verify phase) and in CI, so an unformatted PR
+             cannot merge. See CONTRIBUTING.md. -->
+        <groupId>com.diffplug.spotless</groupId>
+        <artifactId>spotless-maven-plugin</artifactId>
+        <version>${spotless.version}</version>
+        <configuration>
+          <java>
+            <googleJavaFormat>
+              <version>1.22.0</version>
+              <style>GOOGLE</style>
+            </googleJavaFormat>
+            <removeUnusedImports />
+            <trimTrailingWhitespace />
+            <endWithNewline />
+          </java>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>check</goal>
+            </goals>
+            <phase>verify</phase>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
+        <version>${jacoco.version}</version>
+        <executions>
+          <execution>
+            <goals><goal>prepare-agent</goal></goals>
+          </execution>
+          <execution>
+            <id>report</id>
+            <phase>verify</phase>
+            <goals><goal>report</goal></goals>
+          </execution>
+          <!-- No coverage gate is set yet: JaCoCo writes a per-module
+               report (target/site/jacoco/) on every verify and CI
+               uploads it on failure; the first measured baseline will
+               set the gate. -->
+        </executions>
+      </plugin>
+      <!-- SonarQube / SonarCloud static analysis (docs/SONAR.md).
+           No executions are bound: analysis runs on demand with
+           `mvn verify sonar:sonar` (local SonarQube) or in CI via the
+           SonarCloud scan action (repo-wide, incl. frontend). The
+           quality gate is the Sonar default ("Sonar way"): no new bugs,
+           no new vulnerabilities, no new code smells above threshold,
+           coverage on new code. It is not weakened anywhere. -->
+      <plugin>
+        <groupId>org.sonarsource.scanner.maven</groupId>
+        <artifactId>sonar-maven-plugin</artifactId>
+        <version>${sonar.maven.plugin.version}</version>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>integration</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <version>3.5.2</version>
+            <executions>
+              <execution>
+                <goals><goal>integration-test</goal><goal>verify</goal></goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>

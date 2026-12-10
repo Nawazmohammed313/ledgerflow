@@ -1,0 +1,77 @@
+# LedgerFlow — split-shape Compose override (ADR 0010, ADR 0011).
+#
+# Default `docker compose up` runs the modular monolith: metering lives
+# in-process in ledgerflow-app, on the shared `ledgerflow` database.
+# This file adds the split shape on top of it:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.split.yml \
+#       --profile split up --build
+#
+# What changes in the split shape:
+#   - `metering-service` runs as its own process (port 8081) with its
+#     own database (`postgres-metering`, `ledgerflow_metering`).
+#   - The app's in-process metering.usage consumer is disabled
+#     (LEDGERFLOW_METERING_CONSUMER_ENABLED=false); the service owns
+#     the `ledgerflow-metering` consumer group instead.
+#   - The app's usage queries go to the service
+#     (LEDGERFLOW_METERING_BASE_URL=http://metering-service:8081)
+#     through MeteringServiceClient (timeouts, retries, breaker).
+#   - Nothing else changes: same Kafka, same Redis, same dashboard.
+#
+# Do not edit docker-compose.yml to add these services there — the
+# default run stays one command and stays the monolith shape.
+services:
+  postgres-metering:
+    image: postgres:16-alpine
+    container_name: ledgerflow-postgres-metering
+    environment:
+      POSTGRES_DB: ${POSTGRES_METERING_DB:-ledgerflow_metering}
+      POSTGRES_USER: ${POSTGRES_METERING_USER:-ledgerflow}
+      # Local demo default is `ledgerflow`; override via .env.
+      POSTGRES_PASSWORD: ${POSTGRES_METERING_PASSWORD:-ledgerflow}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-metering-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledgerflow -d ledgerflow_metering"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  metering-service:
+    profiles: ["split"]
+    build:
+      context: .
+      dockerfile: metering-service/Dockerfile
+    container_name: ledgerflow-metering-service
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres-metering:5432/ledgerflow_metering
+      SPRING_DATASOURCE_USERNAME: ledgerflow
+      # Same password as postgres-metering above; override via .env.
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_METERING_PASSWORD:-ledgerflow}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # Service-to-service token (ADR 0011 addendum). Dev-only default;
+      # both sides must match. Override via .env in any real deployment.
+      LEDGERFLOW_METERING_SERVICE_TOKEN: ${LEDGERFLOW_METERING_SERVICE_TOKEN:-ledgerflow-dev-service-token}
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres-metering:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    environment:
+      LEDGERFLOW_METERING_BASE_URL: http://metering-service:8081
+      LEDGERFLOW_METERING_CONSUMER_ENABLED: "false"
+      LEDGERFLOW_METERING_SERVICE_TOKEN: ${LEDGERFLOW_METERING_SERVICE_TOKEN:-ledgerflow-dev-service-token}
+
+volumes:
+  postgres-metering-data:

@@ -1,0 +1,874 @@
+# LedgerFlow — OpenAPI 3.0 contract (hand-maintained, reviewed copy).
+#
+# Source of truth for the running service is the generated spec:
+#   GET /v3/api-docs        (springdoc, see OpenApiConfig)
+#   GET /swagger-ui.html    (interactive UI)
+# This file is the reviewed contract. It was written from the controllers
+# in billing-core, ledger, invoicing, reconciliation, metering and
+# ledgerflow-app (verified 2026-12-10) — if an endpoint changes, update
+# this file in the same commit.
+#
+# Auth: all /api/v1/** endpoints require a JWT Bearer token (roles
+# OWNER, ADMIN, MEMBER — see docs/security.md). The tenant comes from
+# the JWT claim via TenantFilter. The /auth/demo/* endpoints are the
+# demo identity provider (username/password + MFA, JWT + refresh-token
+# rotation); /auth/demo/login and friends are permitAll, everything
+# else under /auth needs a token.
+#
+# Idempotency-Key (optional, opt-in): POST/PUT/PATCH/DELETE under
+# /api/v1/** accept an Idempotency-Key header. First sight runs
+# normally and stores the 2xx response (Redis 24h + durable Postgres
+# record); a replay with the same key and the same request returns the
+# stored response without re-running the controller; the same key with
+# a different request is 409. Requests without the header pass through
+# untouched (IdempotencyFilter, ADR-0004).
+#
+# Error model: billing/ledger/reconciliation errors are JSON
+# {"error": "..."} (see GlobalExceptionHandler: 400 validation, 401
+# unauthenticated, 403 wrong role, 404 not found, 409 idempotency/state
+# conflict, 422 unbalanced posting, 503 downstream unavailable).
+# Auth endpoints return {"error", "message", "timestamp"} instead.
+# @Valid body failures return the framework's default problem-detail body.
+openapi: 3.0.3
+info:
+  title: LedgerFlow API
+  version: 0.1.0
+  description: >-
+    Event-driven subscription billing + payment reconciliation:
+    subscriptions, invoices, double-entry ledger, metering,
+    reconciliation, dashboard. Money is integer cents; idempotency is
+    enforced at every boundary.
+  license:
+    name: Proprietary — Copyright (c) 2026 Mohammed Nawaz. All Rights Reserved.
+servers:
+  - url: http://localhost:8080
+    description: Local dev (docker compose up -d)
+tags:
+  - name: Subscriptions
+    description: Create, list, cancel subscriptions.
+  - name: Ledger
+    description: Balanced double-entry postings and hash-chain verification.
+  - name: Invoices
+    description: Invoice lifecycle (draft → issued → paid / void).
+  - name: Reconciliation
+    description: Match bank transactions to invoices; exceptions queue.
+  - name: Metering
+    description: Usage-event ingestion and totals.
+  - name: Dashboard
+    description: Aggregates for the Next.js dashboard (MRR, match rate).
+  - name: Auth (demo)
+    description: Demo identity provider — login, MFA, sessions, invitations.
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/subscriptions:
+    post:
+      tags: [Subscriptions]
+      summary: Create a subscription
+      description: Requires OWNER or ADMIN. Tenant comes from the JWT claim.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerId, planCode, quantity]
+              properties:
+                customerId: { type: string }
+                planCode: { type: string, example: "PRO" }
+                quantity: { type: integer, minimum: 1, example: 2 }
+      responses:
+        "201":
+          description: Created subscription.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "400":
+          description: Validation failure (e.g. unknown plan, quantity < 1).
+        "409":
+          description: Idempotency-Key replay with a different request.
+    get:
+      tags: [Subscriptions]
+      summary: List subscriptions for the caller's tenant
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum rows returned (1-100).
+          schema: { type: integer, default: 100, minimum: 1, maximum: 100 }
+      responses:
+        "200":
+          description: Subscriptions for the tenant.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Subscription" }
+  /api/v1/subscriptions/page:
+    get:
+      tags: [Subscriptions]
+      summary: List subscriptions, cursor-paginated
+      description: >-
+        The scalable read path for large tenants: an opaque cursor (pass
+        back nextCursor verbatim) instead of an offset, so concurrent
+        inserts can neither skip nor double-deliver a row.
+      parameters:
+        - name: limit
+          in: query
+          description: Page size.
+          schema: { type: integer, default: 50, minimum: 1 }
+        - name: cursor
+          in: query
+          description: Opaque cursor from a previous page's nextCursor; omit for the first page.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Page of subscriptions with nextCursor.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SubscriptionPage" }
+  /api/v1/subscriptions/{id}/cancel:
+    post:
+      tags: [Subscriptions]
+      summary: Cancel a subscription
+      description: Requires OWNER or ADMIN.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Cancelled subscription.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "404":
+          description: Subscription not found in this tenant.
+  /api/v1/ledger/postings:
+    post:
+      tags: [Ledger]
+      summary: Post a balanced ledger entry
+      description: >-
+        Requires OWNER or ADMIN. The posting is rejected before any write
+        if debits != credits. Lines use the LedgerAccount enum; a line
+        must have exactly one of debitCents / creditCents non-zero.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lines]
+              properties:
+                reference: { type: string, description: "External reference, e.g. an invoice id." }
+                lines:
+                  type: array
+                  minItems: 2
+                  items:
+                    type: object
+                    required: [account, debitCents, creditCents]
+                    properties:
+                      account:
+                        type: string
+                        enum: [ACCOUNTS_RECEIVABLE, SUBSCRIPTION_REVENUE, CASH, REFUNDS_PAYABLE, TAX_PAYABLE]
+                      debitCents: { type: integer, format: int64, minimum: 0 }
+                      creditCents: { type: integer, format: int64, minimum: 0 }
+            example:
+              reference: "inv_abc123"
+              lines:
+                - { account: "ACCOUNTS_RECEIVABLE", debitCents: 4999, creditCents: 0 }
+                - { account: "SUBSCRIPTION_REVENUE", debitCents: 0, creditCents: 4999 }
+      responses:
+        "201":
+          description: Posted entry (full entry, with its lines).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LedgerEntry" }
+        "400":
+          description: Validation failure (missing reference or lines).
+        "422":
+          description: Unbalanced posting — debits != credits; nothing written.
+  /api/v1/ledger/accounts/{account}/balance:
+    get:
+      tags: [Ledger]
+      summary: Balance of one ledger account, in cents
+      parameters:
+        - name: account
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [ACCOUNTS_RECEIVABLE, SUBSCRIPTION_REVENUE, CASH, REFUNDS_PAYABLE, TAX_PAYABLE]
+      responses:
+        "200":
+          description: Balance in cents (plain number, not an object).
+          content:
+            application/json:
+              schema: { type: integer, format: int64 }
+  /api/v1/ledger/verify-chain:
+    get:
+      tags: [Ledger]
+      summary: Verify the hash chain over all ledger entries
+      responses:
+        "200":
+          description: "true = chain intact; false = an entry was tampered with."
+          content:
+            application/json:
+              schema: { type: boolean }
+  /api/v1/invoices:
+    get:
+      tags: [Invoices]
+      summary: List invoices (latest first, capped)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100 }
+      responses:
+        "200":
+          description: Invoices.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Invoice" }
+  /api/v1/invoices/page:
+    get:
+      tags: [Invoices]
+      summary: Offset-paginated invoice list
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 0 }
+        - name: size
+          in: query
+          schema: { type: integer, default: 50, maximum: 100 }
+      responses:
+        "200":
+          description: Spring Data page of invoices.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvoicePage" }
+  /api/v1/invoices/{id}:
+    get:
+      tags: [Invoices]
+      summary: Get one invoice
+      parameters:
+        - $ref: "#/components/parameters/InvoiceId"
+      responses:
+        "200":
+          description: The invoice.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "404":
+          description: Invoice not found.
+  /api/v1/invoices/{id}/issue:
+    post:
+      tags: [Invoices]
+      summary: Issue a draft invoice
+      description: Requires OWNER or ADMIN.
+      parameters:
+        - $ref: "#/components/parameters/InvoiceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Issued invoice.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+  /api/v1/invoices/{id}/mark-paid:
+    post:
+      tags: [Invoices]
+      summary: Mark an invoice paid
+      description: >-
+        Requires OWNER or ADMIN. OPEN -> PAID. A zero-amount invoice is
+        settled this way (recordPayment rejects a $0 payment).
+      parameters:
+        - $ref: "#/components/parameters/InvoiceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Updated invoice.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+  /api/v1/invoices/{id}/void:
+    post:
+      tags: [Invoices]
+      summary: Void an invoice
+      description: OWNER only — voiding is destructive.
+      parameters:
+        - $ref: "#/components/parameters/InvoiceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Voided invoice.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invoice" }
+        "403":
+          description: Requires OWNER.
+  /api/v1/reconciliation/run:
+    post:
+      tags: [Reconciliation]
+      summary: Run reconciliation for a date
+      description: >-
+        Requires OWNER, ADMIN or MEMBER. Two phases: exact match, then
+        scored heuristic (0.80 threshold). Below threshold the
+        transaction goes to the exceptions queue — it is never
+        auto-matched (ADR-0005).
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+          example: "2026-12-09"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Match results, one per bank transaction that day.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/MatchResult" }
+  /api/v1/reconciliation/exceptions:
+    get:
+      tags: [Reconciliation]
+      summary: Unmatched bank transactions (the exceptions queue)
+      responses:
+        "200":
+          description: Bank transactions with no match.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BankTransaction" }
+  /api/v1/reconciliation/match-rate:
+    get:
+      tags: [Reconciliation]
+      summary: Fraction of bank transactions matched (0.0–1.0)
+      responses:
+        "200":
+          description: Match rate as a plain number.
+          content:
+            application/json:
+              schema: { type: number, format: double }
+  /api/v1/metering/events:
+    post:
+      tags: [Metering]
+      summary: Ingest one usage event
+      description: >-
+        Requires OWNER, ADMIN or MEMBER. 201 the first time an eventId
+        is seen; 200 "duplicate — already recorded" on replay.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId, subscriptionId, metric, quantity]
+              properties:
+                eventId: { type: string, description: "Client idempotency key for the event." }
+                subscriptionId: { type: string }
+                metric: { type: string, example: "api_calls" }
+                quantity: { type: integer, format: int64 }
+      responses:
+        "201":
+          description: Accepted — new event.
+          content:
+            text/plain:
+              schema: { type: string, example: "accepted" }
+        "200":
+          description: Duplicate — already recorded.
+          content:
+            text/plain:
+              schema: { type: string, example: "duplicate — already recorded" }
+  /api/v1/metering/subscriptions/{id}/usage:
+    get:
+      tags: [Metering]
+      summary: Total recorded quantity for a subscription + metric
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Total quantity as a plain number.
+          content:
+            application/json:
+              schema: { type: integer, format: int64 }
+  /api/v1/metering-usage/{subscriptionId}:
+    get:
+      tags: [Metering]
+      summary: Total usage for a subscription + metric (via the metering service)
+      description: >-
+        Read-only pricing read, proxied to the metering service. When
+        metering is down the endpoint returns 503 and the caller prices
+        from the last confirmed total instead.
+      parameters:
+        - name: subscriptionId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string }
+          example: "api_calls"
+      responses:
+        "200":
+          description: subscriptionId, metric and totalQuantity.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MeteringUsageResponse" }
+              example:
+                subscriptionId: "sub_a1b2c3d4e5f6a7b8c9d0"
+                metric: "api_calls"
+                totalQuantity: 1200
+        "503":
+          description: Metering service unavailable.
+  /api/v1/metering-usage/{subscriptionId}:
+    get:
+      tags: [Metering]
+      summary: Total usage for a subscription + metric (via the metering service)
+      description: >-
+        Read-only pricing read, proxied to the metering service (the
+        billing side's only synchronous dependency on metering,
+        ADR-0011). When metering is down the endpoint returns 503 and
+        the caller prices from the last confirmed total instead. A
+        billing write is never gated on this endpoint.
+      parameters:
+        - name: subscriptionId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string, example: "api_calls" }
+      responses:
+        "200":
+          description: subscriptionId, metric and totalQuantity.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscriptionId: { type: string }
+                  metric: { type: string }
+                  totalQuantity: { type: integer, format: int64 }
+        "503":
+          description: Metering service unavailable — price from the last confirmed total.
+  /api/v1/dashboard/summary:
+    get:
+      tags: [Dashboard]
+      summary: Dashboard aggregates (MRR, match rate, counts)
+      description: >-
+        MRR is computed over ACTIVE subscriptions in the caller's tenant
+        only. p99LatencyMs is null until a benchmark has actually been
+        run — it is never an invented number (docs/load-test-results.md).
+      responses:
+        "200":
+          description: Dashboard summary.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DashboardSummary" }
+  /auth/demo/login:
+    post:
+      tags: [Auth (demo)]
+      summary: Demo login (username + password, MFA may be required)
+      description: Public endpoint of the demo identity provider.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Tokens, or an MFA challenge when MFA is enabled.
+          content:
+            application/json:
+              schema: { type: object, description: "See AuthController — access/refresh tokens or an MFA challenge token." }
+  /auth/demo/refresh:
+    post:
+      tags: [Auth (demo)]
+      summary: Rotate a refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200":
+          description: New access + refresh tokens (old refresh token is revoked).
+  /auth/logout:
+    post:
+      tags: [Auth (demo)]
+      summary: Log out (revoke one refresh token)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200": { description: Logged out. }
+  /auth/logout-all:
+    post:
+      tags: [Auth (demo)]
+      summary: Revoke all sessions for the caller
+      responses:
+        "200": { description: All sessions revoked. }
+  /auth/sessions:
+    get:
+      tags: [Auth (demo)]
+      summary: List the caller's sessions
+      responses:
+        "200":
+          description: Sessions (family ids, devices, last use).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SessionInfo" }
+  /auth/sessions/{familyId}:
+    delete:
+      tags: [Auth (demo)]
+      summary: Revoke one session family
+      parameters:
+        - name: familyId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Session revoked. }
+  /auth/demo/mfa/challenge:
+    post:
+      tags: [Auth (demo)]
+      summary: Answer an MFA challenge during login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challengeToken, code]
+              properties:
+                challengeToken: { type: string }
+                code: { type: string }
+      responses:
+        "200": { description: Tokens (MFA satisfied). }
+  /auth/demo/mfa/status:
+    get:
+      tags: [Auth (demo)]
+      summary: Whether the caller has MFA enrolled
+      responses:
+        "200":
+          description: MFA status.
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/demo/mfa/enroll:
+    post:
+      tags: [Auth (demo)]
+      summary: Start MFA enrolment (returns a TOTP secret/QR payload)
+      responses:
+        "200":
+          description: Enrolment data.
+          content:
+            application/json:
+              schema: { type: object }
+  /auth/demo/mfa/verify:
+    post:
+      tags: [Auth (demo)]
+      summary: Verify a TOTP code to complete enrolment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200": { description: MFA enrolled. }
+  /auth/demo/mfa/disable:
+    post:
+      tags: [Auth (demo)]
+      summary: Disable MFA for the caller
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200": { description: MFA disabled. }
+  /auth/admin/invitations:
+    post:
+      tags: [Auth (demo)]
+      summary: Invite a user to a tenant (OWNER only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, tenantId]
+              properties:
+                username: { type: string }
+                tenantId: { type: string }
+      responses:
+        "201":
+          description: Invitation created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvitationResponse" }
+  /auth/demo/accept-invitation:
+    post:
+      tags: [Auth (demo)]
+      summary: Accept an invitation and set a password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string }
+      responses:
+        "201": { description: Invitation accepted — tokens returned (see /auth/demo/login). }
+  /auth/admin/audit:
+    get:
+      tags: [Auth (demo)]
+      summary: Auth audit log (OWNER or ADMIN)
+      responses:
+        "200":
+          description: Audit entries (last 100).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditEvent" }
+  /auth/oidc/config:
+    get:
+      tags: [Auth (demo)]
+      summary: OIDC discovery config for the demo provider
+      security: []
+      responses:
+        "200":
+          description: OIDC configuration.
+          content:
+            application/json:
+              schema: { type: object }
+  /.well-known/jwks.json:
+    get:
+      tags: [Auth (demo)]
+      summary: Public JWKS for verifying demo JWTs
+      security: []
+      responses:
+        "200":
+          description: JSON Web Key Set.
+          content:
+            application/json:
+              schema: { type: object }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Demo JWT (roles OWNER, ADMIN, MEMBER). Tenant comes from the
+        token claim via TenantFilter.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 200 }
+      description: >-
+        Optional. Same key + same request replays the stored 2xx
+        response; same key + different request is 409.
+    InvoiceId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+  schemas:
+    Subscription:
+      type: object
+      properties:
+        id: { type: string, example: "sub_a1b2c3d4e5f6a7b8c9d0" }
+        customerId: { type: string }
+        tenantId: { type: string, example: "demo-tenant" }
+        planCode: { type: string }
+        quantity: { type: integer }
+        status:
+          type: string
+          enum: [TRIALING, ACTIVE, PAST_DUE, CANCELLED]
+        currentPeriodStart: { type: string, format: date }
+        currentPeriodEnd: { type: string, format: date }
+        cancelAtPeriodEnd: { type: boolean, description: "Cancellation scheduled for period end; status stays unchanged until then." }
+        createdAt: { type: string, format: date-time }
+    SubscriptionPage:
+      type: object
+      description: Cursor page — items, nextCursor (null when there is no next page), hasMore.
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Subscription" }
+        nextCursor: { type: string, nullable: true, description: "Opaque cursor; pass back verbatim. Null when hasMore is false." }
+        hasMore: { type: boolean }
+    Invoice:
+      type: object
+      properties:
+        id: { type: string }
+        subscriptionId: { type: string }
+        status:
+          type: string
+          enum: [DRAFT, OPEN, PAID, VOID]
+        amountCents: { type: integer, format: int64 }
+        amountPaidCents: { type: integer, format: int64 }
+        amountDueCents: { type: integer, format: int64 }
+        currency: { type: string, example: "USD" }
+        dueDate: { type: string, format: date, nullable: true }
+        createdAt: { type: string, format: date-time }
+    InvoicePage:
+      type: object
+      description: Spring Data page wrapper (content, totalElements, totalPages, number, size).
+      properties:
+        content:
+          type: array
+          items: { $ref: "#/components/schemas/Invoice" }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }
+        number: { type: integer }
+        size: { type: integer }
+    LedgerLine:
+      type: object
+      description: One side of a posting. Exactly one of debit/credit is non-zero; a line must move money.
+      properties:
+        account:
+          type: string
+          enum: [ACCOUNTS_RECEIVABLE, SUBSCRIPTION_REVENUE, CASH, REFUNDS_PAYABLE, TAX_PAYABLE]
+        debitCents: { type: integer, format: int64, minimum: 0 }
+        creditCents: { type: integer, format: int64, minimum: 0 }
+    LedgerEntry:
+      type: object
+      description: >-
+        Append-only ledger entry. Immutable after insert, hash-chained to
+        the previous entry. totalDebits always equals totalCredits.
+      properties:
+        id: { type: string }
+        reference: { type: string, description: "What caused the posting, e.g. an invoice id." }
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/LedgerLine" }
+        totalDebits: { type: integer, format: int64 }
+        totalCredits: { type: integer, format: int64 }
+        previousHash: { type: string }
+        entryHash: { type: string }
+        createdAt: { type: string, format: date-time }
+    MeteringUsageResponse:
+      type: object
+      properties:
+        subscriptionId: { type: string }
+        metric: { type: string }
+        totalQuantity: { type: integer, format: int64 }
+    MatchResult:
+      type: object
+      properties:
+        bankTransactionId: { type: string }
+        invoiceId: { type: string, nullable: true, description: "null when unmatched." }
+        score: { type: number, format: double, description: "0.0–1.0." }
+        rule: { type: string, enum: [EXACT, HEURISTIC, NONE] }
+        matched: { type: boolean }
+    BankTransaction:
+      type: object
+      description: A bank-feed transaction awaiting (or missing) a match.
+      properties:
+        id: { type: string }
+        reference: { type: string, description: "Bank-provided reference; may be truncated or missing." }
+        amountCents: { type: integer, format: int64 }
+        currency: { type: string, example: "USD" }
+        valueDate: { type: string, format: date }
+        payeeName: { type: string, nullable: true }
+        status:
+          type: string
+          enum: [PENDING, MATCHED, EXCEPTION]
+        matchedInvoiceId: { type: string, nullable: true }
+        matchScore: { type: number, format: double, nullable: true }
+        createdAt: { type: string, format: date-time }
+    SessionInfo:
+      type: object
+      properties:
+        familyId: { type: string }
+        username: { type: string }
+        deviceLabel: { type: string, description: "Truncated User-Agent." }
+        ip: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+    AuditEvent:
+      type: object
+      properties:
+        at: { type: string, format: date-time }
+        type: { type: string, example: "login_success" }
+        username: { type: string, nullable: true }
+        tenantId: { type: string, nullable: true }
+        detail: { type: string }
+    InvitationResponse:
+      type: object
+      properties:
+        invitationToken: { type: string, description: "Demo only: no email is sent; the token is returned so the demo can complete the flow." }
+        username: { type: string }
+        tenantId: { type: string }
+        roles:
+          type: array
+          items: { type: string }
+        expiresAt: { type: string, format: date-time }
+        note: { type: string }
+    DashboardSummary:
+      type: object
+      properties:
+        activeSubscriptions: { type: integer, format: int64 }
+        mrrCents: { type: integer, format: int64, description: "ACTIVE subscriptions only, caller's tenant." }
+        openInvoices: { type: integer, format: int64 }
+        exceptionCount: { type: integer, format: int64 }
+        matchRate: { type: number, format: double }
+        p99LatencyMs: { type: number, format: double, nullable: true, description: "null until a benchmark has been run." }

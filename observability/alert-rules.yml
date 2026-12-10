@@ -1,0 +1,74 @@
+# LedgerFlow — Prometheus alert rules (ADR-0014).
+# Loaded by Prometheus via rule_files in observability/prometheus.yml.
+# Notifications need an Alertmanager (not bundled in the local stack);
+# these rules evaluate and show in the Prometheus UI, and each one links
+# to the runbook step that fixes it. Thresholds match docs/alerts.md.
+# All expressions use metrics the app actually exports — nothing here
+# is a guess at a metric name. Kafka consumer lag has no rule: the app
+# does not export a lag metric (see docs/observability.md); lag is
+# checked with kafka-consumer-groups.sh.
+groups:
+  - name: ledgerflow-reliability
+    rules:
+      - alert: LedgerflowAppDown
+        expr: up{job="ledgerflow-app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "LedgerFlow app is down"
+          description: "The app has not responded to Prometheus scrapes for 1 minute."
+          runbook: "docs/runbooks.md"
+
+      - alert: LedgerflowOutboxLagHigh
+        expr: ledgerflow_outbox_unpublished > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox backlog above 100 rows"
+          description: "More than 100 outbox rows are unpublished for 5 minutes. The relay is behind or stuck; events are safe in Postgres but not reaching consumers."
+          runbook: "docs/runbooks.md section 2 (Outbox relay lag)"
+
+      - alert: LedgerflowOutboxOldestHigh
+        expr: ledgerflow_outbox_oldest_unpublished_age_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Oldest unpublished outbox row is over 5 minutes old"
+          description: "The relay has not published the oldest outbox row within 5 minutes. Check Kafka health and the relay logs."
+          runbook: "docs/runbooks.md section 2 (Outbox relay lag)"
+
+      - alert: LedgerflowErrorRateHigh
+        expr: |
+          sum(rate(http_server_requests_seconds_count{job="ledgerflow-app",status=~"5.."}[5m]))
+          / sum(rate(http_server_requests_seconds_count{job="ledgerflow-app"}[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP 5xx error rate above 1%"
+          description: "More than 1% of requests failed with 5xx over 5 minutes."
+          runbook: "docs/runbooks.md"
+
+      - alert: LedgerflowP99High
+        expr: |
+          histogram_quantile(0.99, rate(http_server_requests_seconds_bucket{job="ledgerflow-app"}[5m])) > 0.3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP p99 latency above the 300 ms target"
+          description: "p99 latency has exceeded the 300 ms design target for 10 minutes. Targets only — see docs/load-testing.md."
+          runbook: "docs/scalability.md"
+
+      - alert: LedgerflowDlqReceiving
+        expr: increase(ledgerflow_dlq_received_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Events are landing on the dead-letter topic"
+          description: "At least one usage event reached metering.usage.dlq in the last 15 minutes. Inspect the payload before replaying."
+          runbook: "docs/runbooks.md section 1 (Poison usage event)"

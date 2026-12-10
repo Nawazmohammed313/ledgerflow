@@ -1,0 +1,97 @@
+# ledgerflow-app (billing API) — Deployment + Service.
+# Secrets (DB password) come from a Secret, not this file: create it as
+#   kubectl -n ledgerflow create secret generic ledgerflow-db \
+#     --from-literal=password='<choose-a-strong-password>'
+# and the Deployment below reads SPRING_DATASOURCE_PASSWORD from it.
+# The same Secret name is used by the metering service; use separate
+# Secrets per service in a shared cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ledgerflow-app
+  namespace: ledgerflow
+  labels:
+    app.kubernetes.io/name: ledgerflow-app
+    app.kubernetes.io/part-of: ledgerflow
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ledgerflow-app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ledgerflow-app
+        app.kubernetes.io/part-of: ledgerflow
+    spec:
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: ledgerflow-app:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          envFrom:
+            - configMapRef:
+                name: ledgerflow-config
+          env:
+            - name: SPRING_DATASOURCE_USERNAME
+              value: ledgerflow
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ledgerflow-db
+                  key: password
+            # In-cluster split shape: the in-app metering consumer is
+            # off; metering-service owns the consumer group (ADR 0011).
+            - name: LEDGERFLOW_METERING_CONSUMER_ENABLED
+              value: "false"
+            # Service-to-service token for metering-service calls
+            # (ADR 0011 addendum). Same Secret the service reads.
+            - name: LEDGERFLOW_METERING_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ledgerflow-service-token
+                  key: token
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1"
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ledgerflow-app
+  namespace: ledgerflow
+  labels:
+    app.kubernetes.io/name: ledgerflow-app
+    app.kubernetes.io/part-of: ledgerflow
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: ledgerflow-app
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

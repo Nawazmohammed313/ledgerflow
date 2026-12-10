@@ -1,0 +1,153 @@
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  application:
+    name: ledgerflow
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/ledgerflow}
+    username: ${SPRING_DATASOURCE_USERNAME:ledgerflow}
+    password: ${SPRING_DATASOURCE_PASSWORD:ledgerflow}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 5000
+      max-lifetime: 1800000
+      leak-detection-threshold: 30000
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      delivery-timeout-ms: 120000
+      request-timeout-ms: 30000
+      max-block-ms: 10000
+      retries: 3
+    consumer:
+      group-id: ledgerflow
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 50
+      max-poll-interval-ms: 300000
+      fetch-max-wait-ms: 500
+    listener:
+      concurrency: 3
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: 6379
+      timeout: 2s
+ledgerflow:
+  outbox:
+    poll-ms: 1000
+    batch-size: 100
+  metering:
+    # Billing -> metering-service client (ADR 0011). In the default
+    # monolith shape metering is in-process and this URL is unused by
+    # any write path; the split Compose override points it at the
+    # metering service. Timeouts are deliberately tight: a slow
+    # metering service must fail fast, not hold a billing thread.
+    base-url: ${LEDGERFLOW_METERING_BASE_URL:http://localhost:8081}
+    # Pre-shared service token the client sends as X-Service-Token
+    # (ADR 0011 addendum). Dev-only default is empty (no token sent);
+    # the split Compose override sets a dev-only value, and real
+    # deployments set a Secret. Never commit a real token here.
+    service-token: ${LEDGERFLOW_METERING_SERVICE_TOKEN:}
+    connect-timeout-ms: 500
+    read-timeout-ms: 2000
+    max-retries: 2
+    breaker:
+      failure-threshold: 5
+      open-seconds: 30
+    consumer:
+      # In-app metering.usage consumer. Set to false by the split
+      # Compose override — the metering service then owns the group.
+      enabled: ${LEDGERFLOW_METERING_CONSUMER_ENABLED:true}
+app:
+  auth:
+    # Local demo issuer. Production: set demo-enabled=false and wire a
+    # real IdP via APP_AUTH_JWK_SET_URI + issuer/audience (see docs/security.md).
+    issuer: https://demo.ledgerflow.local
+    audience: ledgerflow-api
+    demo-enabled: true
+    demo-passwordless-enabled: false
+    hsts-enabled: false
+    cors-allowed-origins:
+      - http://localhost:3000
+      - http://localhost:3001
+      - http://localhost:3002
+    jwk-set-uri: ${APP_AUTH_JWK_SET_URI:}
+    access-token-ttl: 15m
+    refresh-token-ttl: 7d
+    oidc:
+      issuer: ${APP_AUTH_OIDC_ISSUER:}
+      client-id: ${APP_AUTH_OIDC_CLIENT_ID:}
+      scopes: [openid, profile, email]
+    # Demo users. Passwords come from the named environment variables
+    # (see docker-compose.yml / .env.example), are policy-checked and
+    # bcrypt-hashed in memory at startup, and are never logged or
+    # persisted. Demo-only defaults are documented in docs/security.md.
+    demo-users:
+      - username: demo-owner
+        tenant-id: demo-tenant
+        roles: [OWNER]
+        password-env: DEMO_PASSWORD_DEMO_OWNER
+      - username: demo-admin
+        tenant-id: demo-tenant
+        roles: [ADMIN]
+        password-env: DEMO_PASSWORD_DEMO_ADMIN
+      - username: demo-member
+        tenant-id: demo-tenant
+        roles: [MEMBER]
+        password-env: DEMO_PASSWORD_DEMO_MEMBER
+      - username: demo-reader
+        tenant-id: demo-tenant
+        roles: [READ_ONLY]
+        password-env: DEMO_PASSWORD_DEMO_READER
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+  tracing:
+    sampling:
+      probability: 1.0
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
+server:
+  port: 8080
+  shutdown: graceful
+  tomcat:
+    threads:
+      max: 100
+      min-spare: 10
+    max-connections: 1000
+    connection-timeout: 5s
+
+# OpenAPI / Swagger UI (springdoc-openapi). Swagger UI: /swagger-ui.html;
+# spec: /v3/api-docs (JSON), /v3/api-docs.yaml (YAML). The docs paths are
+# public by design (see SecurityConfig) — they describe the API, no data —
+# while every /api/v1/** operation still needs a Bearer JWT. The committed
+# copy of the spec is docs/openapi.yaml (checked by scripts/check-openapi.py).
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    doc-expansion: none
+    display-request-duration: true
+  show-actuator: false

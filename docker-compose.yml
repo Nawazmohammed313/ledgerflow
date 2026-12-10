@@ -1,0 +1,178 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ledgerflow-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ledgerflow}
+      POSTGRES_USER: ${POSTGRES_USER:-ledgerflow}
+      # Local demo default is `ledgerflow`; override via .env.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ledgerflow}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ledgerflow -d ledgerflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: ledgerflow-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: ledgerflow-kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: ledgerflow-app/Dockerfile
+    container_name: ledgerflow-app
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/ledgerflow
+      SPRING_DATASOURCE_USERNAME: ledgerflow
+      # Defaults to the Postgres password above; override via .env.
+      SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:-${POSTGRES_PASSWORD:-ledgerflow}}
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_DATA_REDIS_HOST: redis
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+      # Demo login (local demo only): passwords for the seeded demo users.
+      # Override via .env. Change before any shared use; set
+      # APP_AUTH_DEMO_ENABLED=false and wire a real IdP instead.
+      APP_AUTH_DEMO_ENABLED: "true"
+      DEMO_PASSWORD_DEMO_OWNER: ${DEMO_PASSWORD_DEMO_OWNER:-Demo-Owner-2026!}
+      DEMO_PASSWORD_DEMO_ADMIN: ${DEMO_PASSWORD_DEMO_ADMIN:-Demo-Admin-2026!}
+      DEMO_PASSWORD_DEMO_MEMBER: ${DEMO_PASSWORD_DEMO_MEMBER:-Demo-Member-2026!}
+      DEMO_PASSWORD_DEMO_READER: ${DEMO_PASSWORD_DEMO_READER:-Demo-Reader-2026!}
+      APP_AUTH_JWK_SET_URI: ${APP_AUTH_JWK_SET_URI:-}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.25"
+          memory: 512M
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: ledgerflow-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+    depends_on:
+      - app
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: ledgerflow-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GF_SECURITY_ADMIN_USER:-admin}
+      # Local demo default is `admin`; override via .env.
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./observability/grafana-dashboard.json:/var/lib/grafana/dashboards/ledgerflow.json:ro
+      - ./observability/grafana-scalability-dashboard.json:/var/lib/grafana/dashboards/ledgerflow-scalability.json:ro
+    depends_on:
+      - prometheus
+
+  # Next.js dashboard (frontend/). Opt-in: docker compose --profile ui up -d dashboard
+  dashboard:
+    profiles: ["ui"]
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: ledgerflow-dashboard
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: http://app:8080
+    ports:
+      - "3002:3000"
+    depends_on:
+      - app
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.55
+    container_name: ledgerflow-jaeger
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+      - "4318:4318"
+    restart: unless-stopped
+
+  # SonarQube (local static analysis). Opt-in: docker compose --profile sonar up -d sonarqube
+  # Dashboard: http://localhost:${SONAR_PORT:-9000} (first login admin / admin — change it
+  # immediately, then create a user token and put it in .env as SONAR_TOKEN; never commit it).
+  # Evaluation-only: embedded H2 database, data in the sonarqube-* volumes below.
+  # CI uses SonarCloud instead. See docs/SONAR.md.
+  sonarqube:
+    profiles: ["sonar"]
+    image: sonarqube:10.6-community
+    container_name: ledgerflow-sonarqube
+    environment:
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    ports:
+      - "${SONAR_PORT:-9000}:9000"
+    volumes:
+      - sonarqube-data:/opt/sonarqube/data
+      - sonarqube-logs:/opt/sonarqube/logs
+      - sonarqube-extensions:/opt/sonarqube/extensions
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9000/api/system/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  sonarqube-data:
+  sonarqube-logs:
+  sonarqube-extensions:

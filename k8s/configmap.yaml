@@ -1,0 +1,39 @@
+# LedgerFlow — Kubernetes manifests (local cluster only; no cloud deployment).
+#
+# What these are: Deployments + Services for the two backend services
+# and the dashboard is NOT included (run it separately or use the
+# Compose dashboard profile). Postgres, Kafka and Redis are NOT in
+# these manifests: in a local cluster they are provided by the cluster
+# itself (e.g. StatefulSets or platform services run in the same local
+# cluster — kind / minikube / Docker Desktop). No managed cloud service
+# is used. The ConfigMap below holds the service addresses they are
+# reached at; replace the placeholder values with your cluster's.
+#
+# Images are local only — build them and load them into your local
+# cluster; do NOT push to a container registry:
+#   docker build -t ledgerflow-app:0.1.0 -f ledgerflow-app/Dockerfile .
+#   docker build -t ledgerflow-metering-service:0.1.0 -f metering-service/Dockerfile .
+#   kind load docker-image ledgerflow-app:0.1.0 ledgerflow-metering-service:0.1.0
+# (or `minikube image load ...` for minikube). Then set the image
+# fields (or use kustomize's images transformer).
+#
+# Apply: kubectl apply -k k8s/
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ledgerflow-config
+  namespace: ledgerflow
+data:
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  SPRING_DATA_REDIS_HOST: "redis"
+  SPRING_DATASOURCE_URL: "jdbc:postgresql://postgres:5432/ledgerflow"
+  LEDGERFLOW_METERING_BASE_URL: "http://metering-service:8081"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: metering-service-config
+  namespace: ledgerflow
+data:
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  SPRING_DATASOURCE_URL: "jdbc:postgresql://postgres-metering:5432/ledgerflow_metering"

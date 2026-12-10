@@ -1,0 +1,26 @@
+{
+  "title": "LedgerFlow — billing overview",
+  "description": "Synthetic demo data only. Panels are fed by the Spring Boot Actuator /prometheus endpoint scraped by Prometheus (see observability/prometheus.yml). No screenshot is bundled because no benchmark has been run yet; the panel layout below is what the dashboard shows when the stack is up.",
+  "tags": ["ledgerflow", "billing"],
+  "timezone": "browser",
+  "panels": [
+    {
+      "id": 1, "title": "HTTP request rate (req/s)", "type": "timeseries",
+      "targets": [{ "expr": "rate(http_server_requests_seconds_count{job=\"ledgerflow-app\"}[5m])" }]
+    },
+    {
+      "id": 2, "title": "HTTP p99 latency (s) — target 0.300s", "type": "timeseries",
+      "targets": [{ "expr": "histogram_quantile(0.99, rate(http_server_requests_seconds_bucket{job=\"ledgerflow-app\"}[5m]))" }]
+    },
+    {
+      "id": 3, "title": "JVM heap used (bytes)", "type": "timeseries",
+      "targets": [{ "expr": "jvm_memory_used_bytes{job=\"ledgerflow-app\", area=\"heap\"}" }]
+    },
+    {
+      "id": 4, "title": "Kafka consumer lag is not exposed by this app (see runbook)", "type": "text",
+      "options": { "content": "Consumer lag is checked with kafka-consumer-groups.sh — see docs/runbooks.md. No panel is faked here." }
+    }
+  ],
+  "schemaVersion": 39,
+  "version": 1
+}

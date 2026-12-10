@@ -1,0 +1,44 @@
+# Build output
+target/
+build/
+out/
+*.class
+*.jar
+*.war
+
+# Maven
+.mvn/wrapper/maven-wrapper.jar
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+frontend/.env.local
+frontend/.env*.local
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp
+.DS_Store
+
+# Logs / local data
+*.log
+# Environment files — every .env variant is ignored except the templates.
+.env
+.env.*
+*.env
+!.env.example
+!.env.local.example
+!frontend/.env.example
+!frontend/.env.local.example
+
+# Secrets — never commit real credentials
+**/*secret*
+**/*.pem
+**/*.key
+
+# SonarQube scanner working files (local `sonar:sonar` / sonar-scanner runs)
+.scannerwork/
+.sonar/
