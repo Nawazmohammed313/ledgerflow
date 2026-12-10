@@ -114,6 +114,10 @@ export function canWrite(): boolean {
 }
 
 export function canRunOperations(): boolean {
+  // TEMPORARY (demo): sign-in removed, so there is no token and no roles.
+  // Treat "no token" as a demo operator who may run reconciliation.
+  // When auth returns, a signed-in user still needs Owner, Admin or Member.
+  if (!getToken()) return true;
   return canRunOperationsRoles(getRoles());
 }
 
