@@ -21,6 +21,8 @@ COPY invoicing/src invoicing/src
 COPY reconciliation/src reconciliation/src
 COPY metering/src metering/src
 COPY ledgerflow-app/src ledgerflow-app/src
+COPY metering-service/pom.xml metering-service/pom.xml
+COPY metering-service/src metering-service/src
 RUN mvn -q -pl ledgerflow-app -am -DskipTests package
 
 FROM eclipse-temurin:21-jre-alpine

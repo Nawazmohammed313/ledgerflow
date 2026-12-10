@@ -50,10 +50,10 @@ public class MeteringEventConsumer {
       autoCreateTopics = "true")
   @KafkaListener(topics = "metering.usage", groupId = "ledgerflow-metering")
   public void onUsageEvent(String payload) {
-    String eventId = BillingEventConsumer.extract(payload, "eventId");
-    String subId = BillingEventConsumer.extract(payload, "subscriptionId");
-    String metric = BillingEventConsumer.extract(payload, "metric");
-    long quantity = Long.parseLong(BillingEventConsumer.extract(payload, "quantity"));
+    String eventId = BillingEventConsumer.extract(payload, "eventId").orElse(null);
+    String subId = BillingEventConsumer.extract(payload, "subscriptionId").orElse(null);
+    String metric = BillingEventConsumer.extract(payload, "metric").orElse(null);
+    long quantity = Long.parseLong(BillingEventConsumer.extract(payload, "quantity").orElse("0"));
     metering.ingest(new UsageEvent(eventId, subId, metric, quantity));
   }
 

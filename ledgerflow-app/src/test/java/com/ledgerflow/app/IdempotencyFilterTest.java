@@ -71,7 +71,7 @@ class IdempotencyFilterTest {
   private FilterChain recordingChain(boolean[] ran, int status, String body) {
     return (request, response) -> {
       ran[0] = true;
-      response.setStatus(status);
+      ((jakarta.servlet.http.HttpServletResponse) response).setStatus(status);
       response.getWriter().write(body);
     };
   }
