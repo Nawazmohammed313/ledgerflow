@@ -194,35 +194,43 @@ public class SecurityConfig {
             e ->
                 e.authenticationEntryPoint(unauthorizedEntryPoint(audit))
                     .accessDeniedHandler(forbiddenHandler(audit)))
-        .authorizeHttpRequests(
-            auth ->
-                auth.requestMatchers(
-                        "/actuator/health",
-      // TEMPORARY (demo): sign-in removed, API is public. To re-add auth, move /api/v1/** back to the authenticated matcher and re-enable the JWT resource server below.
-      "/api/v1/**",
-      "/actuator/health/**",
-                        "/actuator/info",
-                        "/.well-known/jwks.json",
-                        // OpenAPI docs describe the API surface (no data). Public by
-                        // design; the endpoints themselves still require a JWT.
-                        "/v3/api-docs/**",
-                        "/swagger-ui.html",
-                        "/swagger-ui/**",
-                        "/auth/demo/login",
-                        "/auth/demo/refresh",
-                        "/auth/demo/mfa/challenge",
-                        "/auth/demo/accept-invitation",
-                        "/auth/oidc/config")
-                    .permitAll()
-                    .requestMatchers(
-                        "/auth/sessions",
-                        "/auth/logout",
-                        "/auth/logout-all",
-                        "/auth/demo/mfa/**",
-                        "/auth/admin/**")
-                    .authenticated()
-                    .anyRequest()
-                    .denyAll())
+    // TEMPORARY (demo): sign-in removed, all requests are public for the demo.
+    // The String-based requestMatchers below did not match controller paths
+    // (/api/v1/**, /auth/demo/*) - only actuator paths matched - so the API
+    // still returned 401. anyRequest().permitAll() makes the demo public.
+    // To re-add auth, delete the anyRequest line, uncomment the rules below,
+    // and re-enable the JWT resource server.
+    .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+    // Original authorize rules (disabled for the demo, kept for re-enablement):
+    // .authorizeHttpRequests(
+    // auth ->
+    // auth.requestMatchers(
+    // "/actuator/health",
+    // // TEMPORARY (demo): sign-in removed, API is public. To re-add auth, move /api/v1/** back to the authenticated matcher and re-enable the JWT resource server below.
+    // "/api/v1/**",
+    // "/actuator/health/**",
+    // "/actuator/info",
+    // "/.well-known/jwks.json",
+    // // OpenAPI docs describe the API surface (no data). Public by
+    // // design; the endpoints themselves still require a JWT.
+    // "/v3/api-docs/**",
+    // "/swagger-ui.html",
+    // "/swagger-ui/**",
+    // "/auth/demo/login",
+    // "/auth/demo/refresh",
+    // "/auth/demo/mfa/challenge",
+    // "/auth/demo/accept-invitation",
+    // "/auth/oidc/config")
+    // .permitAll()
+    // .requestMatchers(
+    // "/auth/sessions",
+    // "/auth/logout",
+    // "/auth/logout-all",
+    // "/auth/demo/mfa/**",
+    // "/auth/admin/**")
+    // .authenticated()
+    // .anyRequest()
+    // .denyAll())
         ; // TEMPORARY (demo): JWT resource server disabled while sign-in is removed. To re-enable auth, replace this semicolon with the commented-out block below.
             // .oauth2ResourceServer(
     //   oauth ->
