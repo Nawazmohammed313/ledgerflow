@@ -3,6 +3,7 @@ package com.ledgerflow.app.web;
 import com.ledgerflow.app.idempotency.IdempotencyRecord;
 import com.ledgerflow.app.idempotency.IdempotencyRecordRepository;
 import com.ledgerflow.app.idempotency.IdempotencyService;
+import com.ledgerflow.app.idempotency.IdempotencyShard;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -212,6 +213,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     }
     try {
       IdempotencyRecord record = new IdempotencyRecord(scope, key, fingerprint);
+      record.setShardKey(IdempotencyShard.shardFor(scope, key, IdempotencyShard.DEFAULT_SHARD_COUNT));
       record.setResponseBody(body);
       record.setResponseStatus(status);
       records.save(record);

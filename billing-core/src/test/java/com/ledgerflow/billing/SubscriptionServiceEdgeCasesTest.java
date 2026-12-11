@@ -22,11 +22,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class SubscriptionServiceEdgeCasesTest {
   @Mock SubscriptionRepository subscriptions;
   @Mock PlanRepository plans;
+  @Mock PriceRepository prices;
 
   private static final String TENANT = "tenant-1";
 
   private SubscriptionService service() {
-    return new SubscriptionService(subscriptions, plans, new ProrationService());
+    return new SubscriptionService(subscriptions, plans, prices, new ProrationService());
   }
 
   private Subscription activeSub(int quantity) {
@@ -99,7 +100,8 @@ class SubscriptionServiceEdgeCasesTest {
 
   @Test
   void createRejectsZeroQuantity() {
-    when(plans.findById("PRO_MONTHLY")).thenReturn(Optional.of(plan("PRO_MONTHLY", 3100)));
+    // Quantity is validated before any repository lookup, so no
+    // plan stubbing is needed (or allowed, under strict Mockito).
     assertThatThrownBy(() -> service().create("cust_1", "PRO_MONTHLY", 0, "tenant-1"))
         .isInstanceOf(IllegalArgumentException.class);
   }

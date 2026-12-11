@@ -1,6 +1,5 @@
 package com.ledgerflow.app.platform;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import com.ledgerflow.app.resilience.ServiceCircuitBreaker;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
@@ -36,7 +35,6 @@ public class KafkaPublishService {
   private final int maxRetries;
   private final long backoffBaseMillis;
 
-    @Autowired
   public KafkaPublishService(
       KafkaTemplate<String, String> kafka,
       @Value("${ledgerflow.kafka-publish.max-retries:2}") int maxRetries,

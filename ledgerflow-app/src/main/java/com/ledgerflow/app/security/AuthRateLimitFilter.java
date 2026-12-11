@@ -83,7 +83,7 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
               : 0;
     }
     if (limited) {
-      response.setStatus(429);
+      response.setStatus(429); // HttpServletResponse has no SC_TOO_MANY_REQUESTS constant
       response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));
       response.setContentType("application/json");
       response

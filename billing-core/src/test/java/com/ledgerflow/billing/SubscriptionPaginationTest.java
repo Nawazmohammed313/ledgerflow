@@ -31,8 +31,10 @@ class SubscriptionPaginationTest {
 
   @Mock PlanRepository plans;
 
+  @Mock PriceRepository prices;
+
   private SubscriptionService service() {
-    return new SubscriptionService(subscriptions, plans, new ProrationService());
+    return new SubscriptionService(subscriptions, plans, prices, new ProrationService());
   }
 
   private Subscription sub() {

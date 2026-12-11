@@ -1,4 +1,4 @@
-package com.ledgerflow.app;
+package com.ledgerflow.app.kafka;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -7,8 +7,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.ledgerflow.app.kafka.BillingEventConsumer;
-import com.ledgerflow.app.kafka.ProcessedEventRepository;
 import com.ledgerflow.invoicing.InvoiceService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;

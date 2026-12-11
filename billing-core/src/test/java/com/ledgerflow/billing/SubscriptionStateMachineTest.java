@@ -34,4 +34,46 @@ class SubscriptionStateMachineTest {
     assertThatThrownBy(() -> s.transitionTo(SubscriptionStatus.TRIALING))
         .isInstanceOf(IllegalStateTransitionException.class);
   }
+
+  @Test
+  void pastDueCanRecoverToActiveOrFallToUnpaid() {
+    Subscription s = sub();
+    s.transitionTo(SubscriptionStatus.ACTIVE);
+    s.transitionTo(SubscriptionStatus.PAST_DUE);
+    s.transitionTo(SubscriptionStatus.UNPAID);
+    assertThat(s.getStatus()).isEqualTo(SubscriptionStatus.UNPAID);
+    s.transitionTo(SubscriptionStatus.ACTIVE);
+    assertThat(s.getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+  }
+
+  @Test
+  void incompleteExpiresAndIsTerminal() {
+    Subscription s = sub();
+    s.transitionTo(SubscriptionStatus.INCOMPLETE);
+    s.transitionTo(SubscriptionStatus.INCOMPLETE_EXPIRED);
+    assertThat(SubscriptionStatus.INCOMPLETE_EXPIRED.isTerminal()).isTrue();
+    assertThatThrownBy(() -> s.transitionTo(SubscriptionStatus.ACTIVE))
+        .isInstanceOf(IllegalStateTransitionException.class);
+  }
+
+  @Test
+  void pausedCanResumeOrCancelButNotGoPastDue() {
+    Subscription s = sub();
+    s.transitionTo(SubscriptionStatus.ACTIVE);
+    s.transitionTo(SubscriptionStatus.PAUSED);
+    assertThatThrownBy(() -> s.transitionTo(SubscriptionStatus.PAST_DUE))
+        .isInstanceOf(IllegalStateTransitionException.class);
+    s.transitionTo(SubscriptionStatus.ACTIVE);
+    assertThat(s.getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+  }
+
+  @Test
+  void unpaidCannotBePaused() {
+    Subscription s = sub();
+    s.transitionTo(SubscriptionStatus.ACTIVE);
+    s.transitionTo(SubscriptionStatus.PAST_DUE);
+    s.transitionTo(SubscriptionStatus.UNPAID);
+    assertThatThrownBy(() -> s.transitionTo(SubscriptionStatus.PAUSED))
+        .isInstanceOf(IllegalStateTransitionException.class);
+  }
 }

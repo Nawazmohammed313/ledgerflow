@@ -24,6 +24,14 @@ public class Plan {
   @Column(name = "billing_period", nullable = false)
   private BillingPeriod billingPeriod;
 
+  /**
+   * The Price a new subscription on this plan is sold at (Product → Price → Subscription, ADR
+   * 0016). Nullable for plans created before the catalog existed; {@link
+   * SubscriptionService#create} leaves the subscription's price unset when it is null.
+   */
+  @Column(name = "default_price_id")
+  private String defaultPriceId;
+
   @Column(name = "created_at", nullable = false)
   private Instant createdAt = Instant.now();
 
@@ -56,6 +64,14 @@ public class Plan {
 
   public BillingPeriod getBillingPeriod() {
     return billingPeriod;
+  }
+
+  public String getDefaultPriceId() {
+    return defaultPriceId;
+  }
+
+  public void setDefaultPriceId(String defaultPriceId) {
+    this.defaultPriceId = defaultPriceId;
   }
 
   public Money price() {

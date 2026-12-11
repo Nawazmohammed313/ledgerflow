@@ -111,6 +111,72 @@ public class SubscriptionController {
   }
 
   @Operation(
+      summary = "Change plan",
+      description =
+          "IMMEDIATE proration by default (credit unused old-plan time, charge prorated new-plan "
+              + "time — see ProrationService); NEXT_CYCLE records the new plan as pending and "
+              + "moves no money until renewal. Terminal subscriptions cannot change plan.")
+  @ApiResponses({
+    @ApiResponse(responseCode = "200", description = "Subscription with the new (or pending) plan"),
+    @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer token"),
+    @ApiResponse(responseCode = "403", description = "Caller lacks OWNER or ADMIN"),
+    @ApiResponse(
+        responseCode = "404",
+        description = "No subscription with this id in the caller's tenant"),
+    @ApiResponse(responseCode = "409", description = "Illegal state transition (terminal status)")
+  })
+  @PostMapping("/{id}/change-plan")
+  @PreAuthorize("hasAnyRole('OWNER', 'ADMIN')")
+  public SubscriptionService.ChangePlanResult changePlan(
+      @PathVariable String id, @Valid @RequestBody ChangePlanRequest req, HttpServletRequest http) {
+    java.time.LocalDate changeDate =
+        req.changeDate() == null ? java.time.LocalDate.now() : req.changeDate();
+    ProrationBehavior behavior =
+        req.prorationBehavior() == null ? ProrationBehavior.IMMEDIATE : req.prorationBehavior();
+    return service.changePlan(tenantOf(http), id, req.planCode(), changeDate, behavior);
+  }
+
+  /** Change-plan body: the new plan code, an optional effective date, and proration behaviour. */
+  public record ChangePlanRequest(
+      String planCode, java.time.LocalDate changeDate, ProrationBehavior prorationBehavior) {}
+
+  @Operation(
+      summary = "Pause a subscription",
+      description = "ACTIVE or PAST_DUE -> PAUSED. No charges are attempted while paused.")
+  @ApiResponses({
+    @ApiResponse(responseCode = "200", description = "Subscription now PAUSED"),
+    @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer token"),
+    @ApiResponse(responseCode = "403", description = "Caller lacks OWNER or ADMIN"),
+    @ApiResponse(
+        responseCode = "404",
+        description = "No subscription with this id in the caller's tenant"),
+    @ApiResponse(responseCode = "409", description = "Illegal state transition")
+  })
+  @PostMapping("/{id}/pause")
+  @PreAuthorize("hasAnyRole('OWNER', 'ADMIN')")
+  public Subscription pause(@PathVariable String id, HttpServletRequest http) {
+    return service.pause(tenantOf(http), id);
+  }
+
+  @Operation(
+      summary = "Resume a paused subscription",
+      description = "PAUSED -> ACTIVE. Dunning state is untouched by a pause/resume.")
+  @ApiResponses({
+    @ApiResponse(responseCode = "200", description = "Subscription now ACTIVE"),
+    @ApiResponse(responseCode = "401", description = "Missing or invalid Bearer token"),
+    @ApiResponse(responseCode = "403", description = "Caller lacks OWNER or ADMIN"),
+    @ApiResponse(
+        responseCode = "404",
+        description = "No subscription with this id in the caller's tenant"),
+    @ApiResponse(responseCode = "409", description = "Illegal state transition")
+  })
+  @PostMapping("/{id}/resume")
+  @PreAuthorize("hasAnyRole('OWNER', 'ADMIN')")
+  public Subscription resume(@PathVariable String id, HttpServletRequest http) {
+    return service.resume(tenantOf(http), id);
+  }
+
+  @Operation(
       summary = "Cancel a subscription",
       description =
           "Schedules cancellation at period end (status stays unchanged until then). "

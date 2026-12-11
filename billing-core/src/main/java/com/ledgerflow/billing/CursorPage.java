@@ -60,7 +60,10 @@ public final class CursorPage {
         return Optional.empty();
       }
       return Optional.of(new Cursor(timestamp, id));
-    } catch (IllegalArgumentException e) {
+    } catch (RuntimeException e) {
+      // Base64 decode, Instant.parse (DateTimeParseException is a
+      // RuntimeException, not an IllegalArgumentException), and friends:
+      // any malformed cursor decodes to empty, never throws.
       return Optional.empty();
     }
   }

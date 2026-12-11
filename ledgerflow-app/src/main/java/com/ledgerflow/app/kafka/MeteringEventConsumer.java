@@ -53,7 +53,8 @@ public class MeteringEventConsumer {
     String eventId = BillingEventConsumer.extract(payload, "eventId").orElse(null);
     String subId = BillingEventConsumer.extract(payload, "subscriptionId").orElse(null);
     String metric = BillingEventConsumer.extract(payload, "metric").orElse(null);
-    long quantity = Long.parseLong(BillingEventConsumer.extract(payload, "quantity").orElse("0"));
+    long quantity =
+        BillingEventConsumer.extract(payload, "quantity").map(Long::parseLong).orElse(0L);
     metering.ingest(new UsageEvent(eventId, subId, metric, quantity));
   }
 

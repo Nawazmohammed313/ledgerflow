@@ -207,38 +207,40 @@ public class SecurityConfig {
     .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
     // Original authorize rules (disabled for the demo, kept for re-enablement):
     // .authorizeHttpRequests(
-    // auth ->
-    // auth.requestMatchers(
-    // "/actuator/health",
-    // // TEMPORARY (demo): sign-in removed, API is public. To re-add auth, move /api/v1/** back to the authenticated matcher and re-enable the JWT resource server below.
-    // "/api/v1/**",
-    // "/actuator/health/**",
-    // "/actuator/info",
-    // "/.well-known/jwks.json",
-    // // OpenAPI docs describe the API surface (no data). Public by
-    // // design; the endpoints themselves still require a JWT.
-    // "/v3/api-docs/**",
-    // "/swagger-ui.html",
-    // "/swagger-ui/**",
-    // "/auth/demo/login",
-    // "/auth/demo/refresh",
-    // "/auth/demo/mfa/challenge",
-    // "/auth/demo/accept-invitation",
-    // "/auth/oidc/config")
-    // .permitAll()
-    // .requestMatchers(
-    // "/auth/sessions",
-    // "/auth/logout",
-    // "/auth/logout-all",
-    // "/auth/demo/mfa/**",
-    // "/auth/admin/**")
-    // .authenticated()
-    // .anyRequest()
-    // .denyAll())
-        ; // TEMPORARY (demo): JWT resource server disabled while sign-in is removed. To re-enable auth, replace this semicolon with the commented-out block below.
-            // .oauth2ResourceServer(
-    //   oauth ->
-                //     oauth.jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(converter)));
+    //     auth ->
+    //         auth.requestMatchers(
+    //                 "/actuator/health",
+    //                 "/actuator/info",
+    //                 "/.well-known/jwks.json",
+    //                 // OpenAPI docs describe the API surface (no data). Public by
+    //                 // design; the endpoints themselves still require a JWT.
+    //                 "/v3/api-docs/**",
+    //                 "/swagger-ui.html",
+    //                 "/swagger-ui/**",
+    //                 // Stripe webhooks cannot carry a Bearer token: the
+    //                 // Stripe-Signature HMAC is the authentication (ADR 0018).
+    //                 "/api/v1/webhooks/stripe",
+    //                 "/auth/demo/login",
+    //                 "/auth/demo/refresh",
+    //                 "/auth/demo/mfa/challenge",
+    //                 "/auth/demo/accept-invitation",
+    //                 "/auth/oidc/config")
+    //             .permitAll()
+    //             .requestMatchers(
+    //                 "/api/v1/**",
+    //                 "/auth/sessions",
+    //                 "/auth/logout",
+    //                 "/auth/logout-all",
+    //                 "/auth/demo/mfa/**",
+    //                 "/auth/admin/**")
+    //             .authenticated()
+    //             .anyRequest()
+    //             .denyAll())
+        ; // TEMPORARY (demo): JWT resource server disabled while sign-in is removed.
+    // To re-enable auth, replace this semicolon with the commented-out block below.
+    // .oauth2ResourceServer(
+    //     oauth ->
+    //         oauth.jwt(jwt -> jwt.decoder(jwtDecoder).jwtAuthenticationConverter(converter)));
     return http.build();
   }
 

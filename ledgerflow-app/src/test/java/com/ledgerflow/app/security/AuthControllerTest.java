@@ -98,7 +98,15 @@ class AuthControllerTest {
         controller.login(new AuthController.LoginRequest("no-such-user", "wrong-password"), http());
     assertThat(wrongPassword.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
     assertThat(unknownUser.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
-    assertThat(wrongPassword.getBody()).isEqualTo(unknownUser.getBody());
+    // The two responses must not leak whether the user exists: error and
+    // message are identical. The timestamp is generated per call and is
+    // deliberately NOT compared — asserting full-body equality made this
+    // test flaky by microseconds.
+    assertThat(wrongPassword.getBody().get("error")).isEqualTo(unknownUser.getBody().get("error"));
+    assertThat(wrongPassword.getBody().get("message"))
+        .isEqualTo(unknownUser.getBody().get("message"));
+    assertThat(wrongPassword.getBody()).containsKey("timestamp");
+    assertThat(unknownUser.getBody()).containsKey("timestamp");
   }
 
   @Test

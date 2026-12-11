@@ -4,8 +4,8 @@
 #   GET /v3/api-docs        (springdoc, see OpenApiConfig)
 #   GET /swagger-ui.html    (interactive UI)
 # This file is the reviewed contract. It was written from the controllers
-# in billing-core, ledger, invoicing, reconciliation, metering and
-# ledgerflow-app (verified 2026-12-10) — if an endpoint changes, update
+# in billing-core, ledger, invoicing, payments, reconciliation, metering and
+# ledgerflow-app (verified 2026-12-10; payments + webhooks added 2026-12-11) — if an endpoint changes, update
 # this file in the same commit.
 #
 # Auth: all /api/v1/** endpoints require a JWT Bearer token (roles
@@ -56,6 +56,10 @@ tags:
     description: Usage-event ingestion and totals.
   - name: Dashboard
     description: Aggregates for the Next.js dashboard (MRR, match rate).
+  - name: Payments
+    description: Orpheus charge path and payment intents (ADR 0015).
+  - name: Webhooks
+    description: Stripe webhook receiver — HMAC verified, deduped on event.id (ADR 0018).
   - name: Auth (demo)
     description: Demo identity provider — login, MFA, sessions, invitations.
 security:
@@ -147,6 +151,88 @@ paths:
               schema: { $ref: "#/components/schemas/Subscription" }
         "404":
           description: Subscription not found in this tenant.
+  /api/v1/subscriptions/{id}/change-plan:
+    post:
+      tags: [Subscriptions]
+      summary: Change plan (prorated)
+      description: >-
+        Requires OWNER or ADMIN. IMMEDIATE (default) credits unused old-plan
+        time and charges prorated new-plan time; NEXT_CYCLE records the new
+        plan as pending and moves no money until renewal (ADR 0016).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planCode]
+              properties:
+                planCode: { type: string, example: "PRO_MONTHLY" }
+                changeDate: { type: string, format: date }
+                prorationBehavior: { type: string, enum: [IMMEDIATE, NEXT_CYCLE] }
+      responses:
+        "200":
+          description: Subscription with the new (or pending) plan + net cents.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  subscription: { $ref: "#/components/schemas/Subscription" }
+                  netCents: { type: integer }
+                  behavior: { type: string, enum: [IMMEDIATE, NEXT_CYCLE] }
+        "404":
+          description: Subscription not found in this tenant.
+        "409":
+          description: Terminal subscription cannot change plan.
+  /api/v1/subscriptions/{id}/pause:
+    post:
+      tags: [Subscriptions]
+      summary: Pause a subscription
+      description: Requires OWNER or ADMIN. ACTIVE or PAST_DUE -> PAUSED; no charges while paused.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Paused subscription.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "404":
+          description: Subscription not found in this tenant.
+        "409":
+          description: Illegal state transition.
+  /api/v1/subscriptions/{id}/resume:
+    post:
+      tags: [Subscriptions]
+      summary: Resume a paused subscription
+      description: Requires OWNER or ADMIN. PAUSED -> ACTIVE.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: Active subscription.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Subscription" }
+        "404":
+          description: Subscription not found in this tenant.
+        "409":
+          description: Illegal state transition.
   /api/v1/ledger/postings:
     post:
       tags: [Ledger]
@@ -313,6 +399,95 @@ paths:
               schema: { $ref: "#/components/schemas/Invoice" }
         "403":
           description: Requires OWNER.
+  /api/v1/invoices/{id}/charge:
+    post:
+      tags: [Payments]
+      summary: Charge an invoice (Orpheus executor)
+      description: >-
+        Requires OWNER or ADMIN. Runs the invoice's outstanding amount through
+        the Orpheus executor (Pre-RPC reserve, RPC charge, Post-RPC persist;
+        ADR 0015) against the simulated PSP — no real money moves. 200 =
+        charged (or customer action required — see the returned status); 402 =
+        the PSP declined; 409 = the Idempotency-Key was already used for a
+        different charge, or a twin charge is in progress; 503 = the PSP
+        could not be reached after a status query + one retry.
+      parameters:
+        - $ref: "#/components/parameters/InvoiceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scenario:
+                  type: string
+                  enum: [success, insufficient_funds, lost_card, requires_action, timeout]
+                  description: Demo scenario for the simulated provider.
+      responses:
+        "200":
+          description: Charged, or customer action required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChargeResult" }
+        "402":
+          description: PSP declined the charge (failureCode in the body).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChargeResult" }
+        "404":
+          description: Invoice not found.
+        "409":
+          description: Idempotency-Key conflict, or charge already in progress.
+        "503":
+          description: PSP unavailable.
+  /api/v1/payments/{id}:
+    get:
+      tags: [Payments]
+      summary: Get a payment intent
+      description: The durable record of one charge attempt.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Payment intent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentIntent" }
+        "404":
+          description: Payment intent not found.
+  /api/v1/webhooks/stripe:
+    post:
+      tags: [Webhooks]
+      summary: Stripe webhook
+      description: >-
+        No Bearer token: the Stripe-Signature HMAC is the authentication
+        (ADR 0018). Verified on the raw body, deduped on event.id, then
+        fulfilled. 503 while no webhook secret is configured.
+      security: []
+      parameters:
+        - name: Stripe-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Stripe event envelope (id, type, data.object).
+      responses:
+        "200":
+          description: Handled, duplicate, or unknown event type.
+        "400":
+          description: Bad signature or unparsable event.
+        "503":
+          description: No webhook secret configured.
   /api/v1/reconciliation/run:
     post:
       tags: [Reconciliation]
@@ -737,14 +912,50 @@ components:
         customerId: { type: string }
         tenantId: { type: string, example: "demo-tenant" }
         planCode: { type: string }
+        priceId: { type: string, nullable: true, description: "Price this subscription was sold at (Product → Price → Subscription, ADR 0016)." }
+        pendingPlanCode: { type: string, nullable: true, description: "NEXT_CYCLE plan change, applied at renewal." }
+        failedPaymentAttempts: { type: integer, description: "Consecutive failed payment attempts (dunning)." }
+        nextRetryAt: { type: string, format: date-time, nullable: true, description: "When the next dunning retry is due." }
         quantity: { type: integer }
         status:
           type: string
-          enum: [TRIALING, ACTIVE, PAST_DUE, CANCELLED]
+          enum: [TRIALING, INCOMPLETE, INCOMPLETE_EXPIRED, ACTIVE, PAST_DUE, UNPAID, PAUSED, CANCELLED]
         currentPeriodStart: { type: string, format: date }
         currentPeriodEnd: { type: string, format: date }
         cancelAtPeriodEnd: { type: boolean, description: "Cancellation scheduled for period end; status stays unchanged until then." }
         createdAt: { type: string, format: date-time }
+    PaymentIntent:
+      type: object
+      description: One charge attempt (Stripe PaymentIntent model, ADR 0015).
+      properties:
+        id: { type: string, example: "pi_a1b2c3d4e5f6a7b8c9d0" }
+        invoiceId: { type: string }
+        subscriptionId: { type: string, nullable: true }
+        amountCents: { type: integer, format: int64 }
+        currency: { type: string, example: "USD" }
+        status:
+          type: string
+          enum: [REQUIRES_PAYMENT_METHOD, REQUIRES_CONFIRMATION, REQUIRES_ACTION, PROCESSING, SUCCEEDED, CANCELED]
+        idempotencyKey: { type: string }
+        providerReference: { type: string, nullable: true }
+        failureCode: { type: string, nullable: true, example: "LOST_CARD" }
+        failureKind: { type: string, nullable: true, enum: [RETRYABLE, NON_RETRYABLE] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ChargeResult:
+      type: object
+      description: Charge outcome returned by POST /invoices/{id}/charge.
+      properties:
+        paymentIntentId: { type: string }
+        status:
+          type: string
+          enum: [REQUIRES_PAYMENT_METHOD, REQUIRES_CONFIRMATION, REQUIRES_ACTION, PROCESSING, SUCCEEDED, CANCELED]
+        amountCents: { type: integer, format: int64 }
+        currency: { type: string, example: "USD" }
+        providerReference: { type: string, nullable: true }
+        failureCode: { type: string, nullable: true }
+        failureKind: { type: string, nullable: true, enum: [RETRYABLE, NON_RETRYABLE] }
+        replayed: { type: boolean, description: "True when this response was replayed from the stored idempotency record." }
     SubscriptionPage:
       type: object
       description: Cursor page — items, nextCursor (null when there is no next page), hasMore.

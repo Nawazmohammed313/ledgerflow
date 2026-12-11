@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.ledgerflow.app.security.RefreshTokenStore.RefreshException;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,9 +67,16 @@ class DemoTokenServiceTest {
 
   @Test
   void expiredTokenIsRejected() {
-    properties.setAccessTokenTtl(Duration.ofSeconds(-60));
+    // Issue with a clock fixed two hours in the past: the token was valid
+    // when issued (15-minute TTL), but is already expired at decode time.
+    // (A negative TTL cannot be used instead: the encoder rejects
+    // expiresAt <= issuedAt at encode time.)
+    Clock past = Clock.fixed(Instant.now().minus(Duration.ofHours(2)), ZoneOffset.UTC);
+    JwtEncoder pastEncoder = new SecurityConfig().jwtEncoder(keys);
+    DemoTokenService pastTokens =
+        new DemoTokenService(pastEncoder, decoder, keys, refreshTokens, properties, past);
     String token =
-        tokens.issueAccessToken("demo-owner", "demo-tenant", List.of("OWNER"), List.of());
+        pastTokens.issueAccessToken("demo-owner", "demo-tenant", List.of("OWNER"), List.of());
     assertThatThrownBy(() -> decoder.decode(token)).hasMessageContaining("expired");
   }
 
@@ -142,7 +151,7 @@ class DemoTokenServiceTest {
     String challenge = tokens.issueMfaChallengeToken(owner());
     Jwt jwt = tokens.verifyMfaChallengeToken(challenge);
     assertThat(jwt.getSubject()).isEqualTo("demo-owner");
-    assertThat((Object) jwt.getClaim("mfa_challenge")).isEqualTo(true);
+    assertThat(jwt.<Boolean>getClaim("mfa_challenge")).isEqualTo(true);
     // A normal access token is not a challenge token.
     DemoTokenService.TokenPair pair = tokens.issuePair(owner(), "test-agent", "127.0.0.1");
     assertThatThrownBy(() -> tokens.verifyMfaChallengeToken(pair.accessToken()))

@@ -20,6 +20,33 @@ public class Subscription {
   @Column(name = "plan_code", nullable = false)
   private String planCode;
 
+  /**
+   * The Price this subscription was sold at (Product → Price → Subscription, see ADR 0016).
+   * Nullable for rows created before the catalog existed; new subscriptions always set it from the
+   * plan's default price. A price change is a new Price row, never an edit of this value's amount.
+   */
+  @Column(name = "price_id")
+  private String priceId;
+
+  /**
+   * Plan change deferred to the next renewal ({@link ProrationBehavior#NEXT_CYCLE}). Null unless a
+   * deferred change is pending; the renewal job applies it (that job does not exist yet, see ADR
+   * 0016).
+   */
+  @Column(name = "pending_plan_code")
+  private String pendingPlanCode;
+
+  /**
+   * Consecutive failed payment attempts, for dunning ({@link DunningPolicy}). Reset to 0 on any
+   * successful payment. A hard decline exhausts retries immediately regardless of this count.
+   */
+  @Column(name = "failed_payment_attempts", nullable = false)
+  private int failedPaymentAttempts;
+
+  /** When the next dunning retry is due, or null when no retry is scheduled. */
+  @Column(name = "next_retry_at")
+  private Instant nextRetryAt;
+
   @Enumerated(EnumType.STRING)
   @Column(nullable = false)
   private SubscriptionStatus status = SubscriptionStatus.TRIALING;
@@ -75,6 +102,98 @@ public class Subscription {
       throw new IllegalStateTransitionException("cannot schedule cancellation: already CANCELLED");
     }
     this.cancelAtPeriodEnd = true;
+  }
+
+  /**
+   * Record one failed payment attempt and apply the dunning decision. Callers pass the decision
+   * from {@link DunningPolicy}; this method only applies it, so the policy stays unit-testable
+   * without an entity. A hard-decline decision arrives already exhausted (no retry scheduled).
+   */
+  public void applyDunningDecision(DunningPolicy.DunningDecision decision) {
+    this.failedPaymentAttempts = Math.addExact(this.failedPaymentAttempts, 1);
+    if (decision.shouldRetry()) {
+      this.nextRetryAt = decision.nextRetryAt();
+      if (status == SubscriptionStatus.TRIALING) {
+        // First payment failed before activation: INCOMPLETE, not PAST_DUE.
+        transitionTo(SubscriptionStatus.INCOMPLETE);
+      } else if (status == SubscriptionStatus.ACTIVE) {
+        transitionTo(SubscriptionStatus.PAST_DUE);
+      }
+      // INCOMPLETE and PAST_DUE stay where they are; the attempt count
+      // and nextRetryAt are the state that matters.
+    } else {
+      this.nextRetryAt = null;
+      applyTerminalOutcome(decision.terminalOutcome());
+    }
+  }
+
+  private void applyTerminalOutcome(DunningTerminalOutcome outcome) {
+    // INCOMPLETE has only three exits (ACTIVE, INCOMPLETE_EXPIRED, CANCELLED): an exhausted
+    // first payment expires it, whatever the configured outcome for renewals is.
+    if (status == SubscriptionStatus.INCOMPLETE || status == SubscriptionStatus.TRIALING) {
+      if (outcome == DunningTerminalOutcome.CANCEL) {
+        transitionTo(SubscriptionStatus.CANCELLED);
+      } else {
+        transitionTo(SubscriptionStatus.INCOMPLETE_EXPIRED);
+      }
+      return;
+    }
+    switch (outcome) {
+      case REMAIN_PAST_DUE -> {
+        // Retries are over; the subscription is past due, not active.
+        // (PAST_DUE stays; ACTIVE moves to PAST_DUE.)
+        if (status == SubscriptionStatus.ACTIVE) {
+          transitionTo(SubscriptionStatus.PAST_DUE);
+        }
+      }
+      case CANCEL -> transitionTo(SubscriptionStatus.CANCELLED);
+      case MARK_UNPAID -> {
+        // UNPAID is only reachable from PAST_DUE: an ACTIVE subscription
+        // goes past due first, then unpaid. Routing through PAST_DUE here
+        // keeps the state machine strict instead of adding an
+        // ACTIVE -> UNPAID shortcut.
+        if (status == SubscriptionStatus.ACTIVE) {
+          transitionTo(SubscriptionStatus.PAST_DUE);
+        }
+        transitionTo(SubscriptionStatus.UNPAID);
+      }
+      case PAUSE -> transitionTo(SubscriptionStatus.PAUSED);
+    }
+  }
+
+  /** A payment succeeded: clear the dunning state and restore entitlement. */
+  public void recordSuccessfulPayment() {
+    this.failedPaymentAttempts = 0;
+    this.nextRetryAt = null;
+    if (status == SubscriptionStatus.PAST_DUE
+        || status == SubscriptionStatus.UNPAID
+        || status == SubscriptionStatus.INCOMPLETE) {
+      transitionTo(SubscriptionStatus.ACTIVE);
+    }
+  }
+
+  public String getPriceId() {
+    return priceId;
+  }
+
+  public void setPriceId(String priceId) {
+    this.priceId = priceId;
+  }
+
+  public String getPendingPlanCode() {
+    return pendingPlanCode;
+  }
+
+  public void setPendingPlanCode(String pendingPlanCode) {
+    this.pendingPlanCode = pendingPlanCode;
+  }
+
+  public int getFailedPaymentAttempts() {
+    return failedPaymentAttempts;
+  }
+
+  public Instant getNextRetryAt() {
+    return nextRetryAt;
   }
 
   public void revokeScheduledCancellation() {

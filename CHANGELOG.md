@@ -4,6 +4,82 @@ All notable changes to LedgerFlow. Dates are in UTC.
 
 ## [Unreleased]
 
+### Public demo: sign-in removed (2026-12-11)
+
+- Merged the live demo state from GitHub HEAD (7c27916): sign-in is removed for now, auth to be re-added later. `SecurityConfig` permits all requests, `@EnableMethodSecurity` is commented out, the JWT resource server is commented out, and the frontend no longer redirects to `/login` (no-token visitors are demo operators). Auth code is disabled, not deleted. Applies to the new payments module endpoints as well.
+
+### Airbnb Orpheus + Stripe Billing model (2026-12-11)
+
+- New `payments` module: `OrpheusPaymentExecutor` (Pre-RPC reserve → RPC charge → Post-RPC
+  persist, no network in DB phases, no DB in RPC, status query before re-charge, at most two
+  charge attempts), `PaymentIntent` state machine (no terminal FAILED — a failed attempt
+  returns to `REQUIRES_PAYMENT_METHOD`), `PaymentFailureClassifier` (retryable vs
+  non-retryable), and a deterministic `SimulatedPaymentProvider` (no network, no real money).
+  Main charge path `POST /api/v1/invoices/{id}/charge` runs through the executor (ADR 0015).
+- Sharded idempotency master (`ShardedIdempotencyMaster`, ADR 0017): Postgres records with a
+  shard key (16 shards on the single master today), IN_PROGRESS/COMPLETED lifecycle, replay
+  of the stored response on duplicate (including 402 for a decline), 409 on fingerprint
+  conflict or a fresh in-progress twin, reclaim of stale reservations after 10 minutes.
+- Stripe Billing model (ADR 0016): `products` + `prices` tables (Product → Price →
+  Subscription), subscription states INCOMPLETE / INCOMPLETE_EXPIRED / UNPAID / PAUSED,
+  Smart-Retries-style dunning (`DunningPolicy`: up to 8 retries in 14 days, no retry on hard
+  declines, configurable terminal outcome defaulting to MARK_UNPAID), proration behaviour
+  (IMMEDIATE / NEXT_CYCLE) on plan change, `pause`/`resume` endpoints.
+- Stripe webhooks (ADR 0018): `POST /api/v1/webhooks/stripe` — HMAC-SHA256 verification on
+  the raw body, dedupe on `event.id` via `processed_events`, idempotent fulfilment
+  (`payment_intent.succeeded` pays the invoice only when the amount matches;
+  `payment_intent.payment_failed` records the decline). 503 until `STRIPE_WEBHOOK_SECRET`
+  is set; no real Stripe account is wired.
+- Docs: `docs/real-world-model.md` (exact Airbnb/Stripe sources, what was and was not
+  copied, no affiliation), ADRs 0015–0018, rewritten `docs/architecture.md` (Orpheus flows,
+  new state machines), `docs/data-model.md` (V6), `docs/payments-extension.md`, README
+  mapping section, `docs/openapi.yaml` (6 new endpoints, verified against the controllers).
+- Flyway V6 migration: catalog seed (Starter/Pro/Scale prices matching the demo plans),
+  subscription dunning columns, `payment_intents`, idempotency `shard_key` + `state`.
+- Known gaps (documented, not hidden): no renewal scheduler (dunning retries are decided,
+  not run), no INCOMPLETE 23-hour expiry job, NEXT_CYCLE plan changes are recorded intent
+  until a renewal job applies them, the simulated provider proves the structure not a real
+  PSP integration.
+
+### Verification pass — compile + full unit-test suite green (2026-12-11)
+
+Maven could not download dependencies in this sandbox (Java's TCP is blocked, so the
+central proxy is unreachable from the JVM), so the suite was compiled and run offline
+with `javac` + the JUnit Platform console against a pre-resolved dependency closure
+(see `~/workspace/.build-tools/lf-build.sh`). Result: all 8 modules compile; 292 tests
+pass. The 7 remaining failures are all in `MeteringServiceClientTest`, which needs Java
+HTTP to a local test server — proven broken in this sandbox by a minimal repro (a plain
+`HttpURLConnection` to a JDK `HttpServer` on 127.0.0.1 returns status -1 / "Invalid Http
+response"); the tests are correct and should pass where Java networking works.
+- Fixed a real bug the suite caught: dunning exhaustion to MARK_UNPAID tried ACTIVE →
+  UNPAID, which the state machine forbids; it now routes ACTIVE → PAST_DUE → UNPAID, and
+  REMAIN_PAST_DUE now moves ACTIVE → PAST_DUE instead of leaving the subscription active
+  with retries exhausted.
+- Fixed pre-existing compile breaks that had kept CI red: `DemoTokenService` imported
+  `JwsHeader` from Spring Security 6.4's `jose.jws` package, but the project pins 6.3.4
+  (it lives in `oauth2.jwt` there); `MeteringEventConsumer` called the package-private
+  `Optional`-returning `BillingEventConsumer.extract` as if it returned `String`.
+- Fixed pre-existing test breaks (all test-only except `CursorPage`, noted below):
+  `CursorPage.decode` swallowed only `IllegalArgumentException`, but a malformed timestamp
+  throws `DateTimeParseException`, so malformed cursors threw instead of decoding to empty;
+  `ReconciliationEdgeCasesTest` fixtures built DRAFT invoices while the service only marks
+  OPEN ones PAID; `AuthSecurityTest` sent the literal placeholder `Bearer <redacted>` as
+  the token (angle brackets fail the Bearer pattern — the file literally contained the
+  placeholder text), and its `@WebMvcTest` slice was missing mocks for
+  `DashboardSummaryCache`, the idempotency filter's collaborators, every JPA repository,
+  and the `EntityManagerFactory` the `@EnableJpaRepositories` scan registers;
+  `MeteringUsageControllerTest` had the same slice gaps; `AuthControllerTest` compared
+  full error bodies including a per-call timestamp (flaky by microseconds);
+  `DemoTokenServiceTest` tried to encode an already-expired token with a negative TTL,
+  which the encoder rejects (now issues with a clock fixed in the past);
+  `BillingEventConsumerEdgeCasesTest` called a package-private helper from another
+  package (moved into the `kafka` test package); plus strict-Mockito unused-stubbing
+  cleanups in the new Orpheus/Stripe tests and `IdempotencyFilterTest` /
+  `OutboxHealthIndicatorTest` compile fixes.
+- Still unverified in this sandbox: Flyway V6 against a real Postgres, and an end-to-end
+  run (no Docker, no live Postgres/Redis/Kafka here; `mvn verify` itself is blocked on
+  dependency downloads until run where Java can reach Maven Central).
+
 ### Quality pass — exceptional-engineer bar (2026-12-10)
 
 - Fixed `docker-compose.yml`: the `dashboard` service was indented

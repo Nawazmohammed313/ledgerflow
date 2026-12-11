@@ -24,7 +24,7 @@ class SubscriptionTenantIsolationTest {
 
   private SubscriptionService service(
       SubscriptionRepository subs, PlanRepository plans, ProrationService proration) {
-    return new SubscriptionService(subs, plans, proration);
+    return new SubscriptionService(subs, plans, mock(PriceRepository.class), proration);
   }
 
   private Plan starterPlan() {

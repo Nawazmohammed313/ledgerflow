@@ -13,6 +13,7 @@ import com.ledgerflow.app.idempotency.IdempotencyRecordRepository;
 import com.ledgerflow.app.idempotency.IdempotencyService;
 import com.ledgerflow.app.web.IdempotencyFilter;
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.http.HttpServletResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Optional;
@@ -71,7 +72,8 @@ class IdempotencyFilterTest {
   private FilterChain recordingChain(boolean[] ran, int status, String body) {
     return (request, response) -> {
       ran[0] = true;
-      ((jakarta.servlet.http.HttpServletResponse) response).setStatus(status);
+      // doFilter hands us a plain ServletResponse; the status lives on the HTTP subtype.
+      ((HttpServletResponse) response).setStatus(status);
       response.getWriter().write(body);
     };
   }

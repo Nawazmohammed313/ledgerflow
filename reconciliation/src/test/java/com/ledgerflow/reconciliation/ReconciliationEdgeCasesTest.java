@@ -28,7 +28,11 @@ class ReconciliationEdgeCasesTest {
   }
 
   private Invoice openInvoice(long cents, String currency, LocalDate due) {
-    return new Invoice("sub_demo_001", cents, currency, due);
+    Invoice inv = new Invoice("sub_demo_001", cents, currency, due);
+    // The service only ever sees OPEN invoices (it queries findByStatus(OPEN)
+    // and only marks OPEN ones PAID), so the fixture must be OPEN too.
+    inv.transitionTo(InvoiceStatus.OPEN);
+    return inv;
   }
 
   @Test

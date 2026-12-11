@@ -47,6 +47,21 @@ ledgerflow:
   outbox:
     poll-ms: 1000
     batch-size: 100
+  idempotency:
+    # Shard count for the sharded idempotency master (ADR 0017). All shards
+    # live on the single Postgres master today; change this only together
+    # with the sharding deployment — a key's shard must stay stable.
+    shards: ${LEDGERFLOW_IDEMPOTENCY_SHARDS:16}
+  payments:
+    # PSP adapter: only "simulated" exists (deterministic demo provider,
+    # no network, no real money — ADR 0015). A real PSP is a second
+    # PaymentProvider implementation, not a value of this property.
+    provider: ${LEDGERFLOW_PAYMENTS_PROVIDER:simulated}
+  stripe:
+    # Webhook signing secret (whsec_…) for POST /api/v1/webhooks/stripe.
+    # Empty = the endpoint answers 503 (ADR 0018). Never commit a real
+    # secret — set STRIPE_WEBHOOK_SECRET in .env / a secrets manager.
+    webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
   metering:
     # Billing -> metering-service client (ADR 0011). In the default
     # monolith shape metering is in-process and this URL is unused by

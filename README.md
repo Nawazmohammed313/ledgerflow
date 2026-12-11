@@ -94,10 +94,39 @@ Full C4-style architecture (context, containers, components, state
 machines, invariants): [`docs/architecture.md`](docs/architecture.md).
 Event contracts: [`docs/event-contracts.md`](docs/event-contracts.md).
 Data model: [`docs/data-model.md`](docs/data-model.md). Decisions:
-[`docs/adr/`](docs/adr/) (14 ADRs, each with rejected alternatives).
+[`docs/adr/`](docs/adr/) (18 ADRs, each with rejected alternatives).
 Service map (which modules are services, which stay in the app, and
 why): [`docs/service-map.md`](docs/service-map.md) — microservices
 where they add value, not microservices everywhere (ADR 0010).
+What is modelled on which real system, with the exact source posts:
+[`docs/real-world-model.md`](docs/real-world-model.md).
+
+## How this maps to Airbnb Orpheus and Stripe Billing
+
+The payment and billing architecture is **modelled on** two published architectures —
+Airbnb's Orpheus and Stripe Billing — from their engineering posts and docs. All code is
+original, written for this project; nothing was copied from Airbnb or Stripe (both
+closed-source), and there is no affiliation. The full source list, what was taken, and
+what was deliberately *not* copied is in
+[`docs/real-world-model.md`](docs/real-world-model.md).
+
+| Published pattern | Where it lives here |
+|---|---|
+| **Orpheus: Pre-RPC → RPC → Post-RPC** — reserve the idempotency key in a DB transaction, call the PSP with no DB access, persist the result in a DB transaction; no network in Pre/Post-RPC, no DB in RPC | `payments/…/OrpheusPaymentExecutor.java` (ADR 0015); every charge goes through it |
+| **Orpheus: idempotency tables on the sharded master, never a replica**; status query before re-charge on retry | `ledgerflow-app/…/idempotency/ShardedIdempotencyMaster.java` (ADR 0017); 16 shards on the single Postgres master today |
+| **Orpheus/Stripe: retryable vs non-retryable classification** — misclassification is a correctness bug | `payments/…/PaymentFailureClassifier.java`; hard declines (lost/stolen card, incorrect number, …) are never retried |
+| **Stripe Billing: Product → Price → Subscription → Invoice → PaymentIntent** | `billing-core/…/Product.java`, `Price.java`, `Subscription.java` (ADR 0016); a price change is a new Price row, never an edit |
+| **Stripe Billing: subscription lifecycle** — `incomplete` / `incomplete_expired`, `past_due`, `unpaid`, `paused` | `billing-core/…/SubscriptionStatus.java` |
+| **Stripe Smart Retries: up to 8 retries within 2 weeks, no retry on hard declines** | `billing-core/…/DunningPolicy.java` — fixed schedule (1 h, 6 h, 1 d, 2 d, 3 d, 5 d, 7 d, 10 d); Stripe's ML-chosen times are *not* reproduced |
+| **Stripe PaymentIntents: no terminal `failed`** — a failed attempt returns to `requires_payment_method` | `payments/…/PaymentIntentStatus.java` |
+| **Stripe webhooks: verify HMAC on the raw body, dedupe on `event.id`, fulfil off the critical path** | `POST /api/v1/webhooks/stripe` (ADR 0018); 503 until a real signing secret is configured |
+
+Honest limits, stated plainly: the wired PSP is a **simulated provider** (deterministic,
+in-memory, no network, no real money) — it proves the *structure*, not a real Stripe
+integration. Dunning decisions are stored (`next_retry_at`) but **no scheduler runs them
+yet**; the `INCOMPLETE` 23-hour expiry and the renewal job do not exist yet. All 16
+idempotency shards live on one Postgres. No load test has been run, and no latency or
+throughput numbers are claimed for any of this (see [Performance](#performance)).
 
 ## The dashboard (what you see)
 
@@ -237,6 +266,10 @@ been run — see [Performance](#performance).)
 | Authentication & authorisation | OAuth2 JWT resource server (issuer/audience/expiry/signature via JWKS, 60s skew), 15-min access + rotating refresh tokens with reuse detection, bcrypt demo login with lockout, TOTP MFA, RBAC Owner/Admin/Member/Read-only, audit log | `ledgerflow-app/…/security/`, `SECURITY.md`, ADR 0013 |
 | Observability | Actuator + Prometheus + Grafana, runbooks for DLQ / outbox lag / hash-chain failure | `observability/`, `docs/runbooks.md`, `docs/observability.md` |
 | State machines + proration | Explicit transitions (409 on illegal moves), cent-exact proration incl. leap year | `billing-core/…/ProrationService.java`, `…/SubscriptionStatus.java` |
+| Orpheus payment execution | Pre-RPC / RPC / Post-RPC around every PSP call, status query before re-charge, bounded retries | `payments/…/OrpheusPaymentExecutor.java`, ADR 0015 |
+| Stripe Billing model | Product → Price → Subscription, full lifecycle incl. `past_due` / `unpaid` / `paused`, Smart-Retries-style dunning, proration behaviour | `billing-core/…/Product.java`, `…/Price.java`, `…/DunningPolicy.java`, ADR 0016 |
+| Sharded idempotency master | Shard-keyed Postgres records, IN_PROGRESS/COMPLETED lifecycle, replay on duplicate | `ledgerflow-app/…/idempotency/ShardedIdempotencyMaster.java`, ADR 0017 |
+| Stripe webhooks | HMAC on raw body, dedupe on `event.id`, idempotent fulfilment | `ledgerflow-app/…/web/StripeWebhookController.java`, ADR 0018 |
 
 ## How to run
 
@@ -326,6 +359,15 @@ curl -X POST http://localhost:8080/api/v1/ledger/postings \
   -d '{"reference":"inv_demo_001","lines":[
         {"account":"ACCOUNTS_RECEIVABLE","debitCents":4999,"creditCents":0},
         {"account":"SUBSCRIPTION_REVENUE","debitCents":0,"creditCents":4999}]}'
+
+# Charge an invoice through the Orpheus executor (simulated PSP — no real money).
+# Repeat with the same Idempotency-Key: the stored result is replayed, no second charge.
+# Scenarios: success (default), insufficient_funds, lost_card, requires_action, timeout.
+curl -X POST http://localhost:8080/api/v1/invoices/inv_demo_001/charge \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-charge-001' \
+  -d '{"scenario":"success"}'
 
 # Ingest a usage event (duplicate eventId is ignored)
 curl -X POST http://localhost:8080/api/v1/metering/events \
@@ -468,10 +510,11 @@ variables only, never from the repo. Full threat model, endpoint ×
 role matrix, token lifecycle, key-rotation runbook and incident
 response, and the honest gaps: [`SECURITY.md`](SECURITY.md)
 (`docs/security.md` is the same content); the implementation is
-recorded in ADR 0013 (supersedes ADR 0009). Stripe webhooks are not
-implemented here; how they would fit is in
-[`docs/payments-extension.md`](docs/payments-extension.md) (the
-sibling project centledger has the Stripe implementation).
+recorded in ADR 0013 (supersedes ADR 0009). Stripe webhooks are received and fulfilled
+(`POST /api/v1/webhooks/stripe`, ADR 0018) with signature verification and `event.id`
+dedupe — but no real Stripe account is wired: the endpoint answers 503 until
+`STRIPE_WEBHOOK_SECRET` is set, and the only PSP is the simulated demo provider (see
+[`docs/payments-extension.md`](docs/payments-extension.md)).
 
 ## The portfolio set
 

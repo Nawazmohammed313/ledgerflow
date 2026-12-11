@@ -2,12 +2,12 @@
 -- Invented customers, invented companies, round-number amounts. No real data.
 BEGIN;
 
-INSERT INTO plans (code, name, amount_cents, currency, billing_period, created_at)
+INSERT INTO plans (code, name, amount_cents, currency, billing_period, default_price_id, created_at)
 VALUES
-  ('STARTER_MONTHLY', 'Starter', 1999, 'USD', 'MONTHLY', now()),
-  ('PRO_MONTHLY',     'Pro',     4999, 'USD', 'MONTHLY', now()),
-  ('SCALE_ANNUAL',    'Scale',  49900, 'USD', 'ANNUAL',  now())
-ON CONFLICT (code) DO NOTHING;
+  ('STARTER_MONTHLY', 'Starter', 1999, 'USD', 'MONTHLY', 'price_starter_monthly', now()),
+  ('PRO_MONTHLY',     'Pro',     4999, 'USD', 'MONTHLY', 'price_pro_monthly', now()),
+  ('SCALE_ANNUAL',    'Scale',  49900, 'USD', 'ANNUAL',  'price_scale_annual', now())
+ON CONFLICT (code) DO UPDATE SET default_price_id = EXCLUDED.default_price_id;
 
 INSERT INTO subscriptions (id, customer_id, tenant_id, plan_code, status, quantity, current_period_start, current_period_end, created_at)
 VALUES

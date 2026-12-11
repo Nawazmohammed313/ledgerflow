@@ -2,6 +2,7 @@ package com.ledgerflow.app.security;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -10,9 +11,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.ledgerflow.app.idempotency.IdempotencyRecordRepository;
+import com.ledgerflow.app.idempotency.IdempotencyService;
+import com.ledgerflow.app.kafka.ProcessedEventRepository;
+import com.ledgerflow.app.outbox.OutboxRepository;
+import com.ledgerflow.app.platform.DashboardSummaryCache;
 import com.ledgerflow.app.web.DashboardController;
 import com.ledgerflow.app.web.TenantFilter;
 import com.ledgerflow.billing.PlanRepository;
+import com.ledgerflow.billing.PriceRepository;
+import com.ledgerflow.billing.ProductRepository;
 import com.ledgerflow.billing.SubscriptionController;
 import com.ledgerflow.billing.SubscriptionRepository;
 import com.ledgerflow.billing.SubscriptionService;
@@ -20,18 +28,25 @@ import com.ledgerflow.invoicing.InvoiceController;
 import com.ledgerflow.invoicing.InvoiceRepository;
 import com.ledgerflow.invoicing.InvoiceService;
 import com.ledgerflow.ledger.LedgerController;
+import com.ledgerflow.ledger.LedgerRepository;
 import com.ledgerflow.ledger.LedgerService;
 import com.ledgerflow.metering.MeteringController;
 import com.ledgerflow.metering.MeteringService;
+import com.ledgerflow.metering.UsageEventRepository;
+import com.ledgerflow.payments.PaymentIntentRepository;
 import com.ledgerflow.reconciliation.ReconciliationController;
+import com.ledgerflow.reconciliation.ReconciliationRepository;
 import com.ledgerflow.reconciliation.ReconciliationService;
+import jakarta.persistence.EntityManagerFactory;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.BadJwtException;
@@ -73,6 +88,34 @@ class AuthSecurityTest {
   @MockBean SubscriptionRepository subscriptionRepository;
   @MockBean PlanRepository planRepository;
   @MockBean InvoiceRepository invoiceRepository;
+  // Slice collaborators of the controllers under test: the DashboardController
+  // reads through the summary cache, and every request passes the idempotency
+  // filter, so both must exist as beans (mocked) for the slice to load.
+  @MockBean DashboardSummaryCache dashboardSummaryCache;
+  @MockBean IdempotencyService idempotencyService;
+  @MockBean IdempotencyRecordRepository idempotencyRecordRepository;
+  // @EnableJpaRepositories on the application class registers a factory bean
+  // for every JPA repository; the slice has no database, so every repository
+  // is mocked here, otherwise the factories fail building a JPA metamodel.
+  @MockBean ProductRepository productRepository;
+  @MockBean PriceRepository priceRepository;
+  @MockBean LedgerRepository ledgerRepository;
+  @MockBean ReconciliationRepository reconciliationRepository;
+  @MockBean UsageEventRepository usageEventRepository;
+  @MockBean OutboxRepository outboxRepository;
+  @MockBean ProcessedEventRepository processedEventRepository;
+  @MockBean PaymentIntentRepository paymentIntentRepository;
+
+  // The same scan registers the shared EntityManager bean, which needs an
+  // EntityManagerFactory in the context. A @MockBean does not satisfy this
+  // reference, so it is a plain @Bean returning a mock.
+  @TestConfiguration
+  static class EntityManagerFactoryConfig {
+    @Bean
+    EntityManagerFactory entityManagerFactory() {
+      return mock(EntityManagerFactory.class);
+    }
+  }
 
   private static final String TENANT_A = "demo-tenant";
   private static final String TENANT_B = "other-tenant";
@@ -123,7 +166,7 @@ class AuthSecurityTest {
   void expiredTokenIs401() throws Exception {
     when(jwtDecoder.decode(any())).thenThrow(new BadJwtException("expired"));
     mockMvc
-        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer <redacted>"))
+        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer test-token"))
         .andExpect(status().isUnauthorized());
   }
 
@@ -131,7 +174,7 @@ class AuthSecurityTest {
   void invalidTokenIs401() throws Exception {
     when(jwtDecoder.decode(any())).thenThrow(new BadJwtException("invalid signature"));
     mockMvc
-        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer <redacted>"))
+        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer test-token"))
         .andExpect(status().isUnauthorized());
   }
 
@@ -143,7 +186,7 @@ class AuthSecurityTest {
     mockMvc
         .perform(
             post("/api/v1/subscriptions")
-                .header("Authorization", "Bearer <redacted>")
+                .header("Authorization", "Bearer test-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"customerId\":\"c1\",\"planCode\":\"PRO_MONTHLY\",\"quantity\":1}"))
         .andExpect(status().isForbidden());
@@ -153,7 +196,7 @@ class AuthSecurityTest {
   void memberCannotVoidInvoiceButOwnerCan() throws Exception {
     decoderReturns(jwtWith(TENANT_A, List.of("MEMBER")));
     mockMvc
-        .perform(post("/api/v1/invoices/inv-1/void").header("Authorization", "Bearer <redacted>"))
+        .perform(post("/api/v1/invoices/inv-1/void").header("Authorization", "Bearer test-token"))
         .andExpect(status().isForbidden());
   }
 
@@ -163,12 +206,12 @@ class AuthSecurityTest {
     mockMvc
         .perform(
             post("/api/v1/reconciliation/run?date=2026-12-01")
-                .header("Authorization", "Bearer <redacted>"))
+                .header("Authorization", "Bearer test-token"))
         .andExpect(status().isForbidden());
     mockMvc
         .perform(
             post("/api/v1/metering/events")
-                .header("Authorization", "Bearer <redacted>")
+                .header("Authorization", "Bearer test-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     "{\"eventId\":\"e1\",\"subscriptionId\":\"s1\",\"metric\":\"api_calls\",\"quantity\":1}"))
@@ -184,7 +227,7 @@ class AuthSecurityTest {
     mockMvc
         .perform(
             post("/api/v1/subscriptions")
-                .header("Authorization", "Bearer <redacted>")
+                .header("Authorization", "Bearer test-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"customerId\":\"c1\",\"planCode\":\"PRO_MONTHLY\",\"quantity\":1}"))
         .andExpect(status().isCreated());
@@ -195,7 +238,7 @@ class AuthSecurityTest {
     mockMvc
         .perform(
             post("/api/v1/metering/events")
-                .header("Authorization", "Bearer <redacted>")
+                .header("Authorization", "Bearer test-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     "{\"eventId\":\"e1\",\"subscriptionId\":\"s1\",\"metric\":\"api_calls\",\"quantity\":1}"))
@@ -203,7 +246,7 @@ class AuthSecurityTest {
 
     decoderReturns(jwtWith(TENANT_A, List.of("READ_ONLY")));
     mockMvc
-        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer <redacted>"))
+        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer test-token"))
         .andExpect(status().isOk());
     verify(subscriptionService).listForTenant(TENANT_A);
   }
@@ -215,7 +258,7 @@ class AuthSecurityTest {
     decoderReturns(jwtWith(TENANT_B, List.of("READ_ONLY")));
     when(subscriptionService.listForTenant(TENANT_B)).thenReturn(List.of());
     mockMvc
-        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer <redacted>"))
+        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer test-token"))
         .andExpect(status().isOk());
     verify(subscriptionService).listForTenant(TENANT_B);
   }
@@ -227,7 +270,7 @@ class AuthSecurityTest {
         .thenThrow(new IllegalArgumentException("unknown subscription: sub-1"));
     mockMvc
         .perform(
-            post("/api/v1/subscriptions/sub-1/cancel").header("Authorization", "Bearer <redacted>"))
+            post("/api/v1/subscriptions/sub-1/cancel").header("Authorization", "Bearer test-token"))
         .andExpect(status().isNotFound());
   }
 
@@ -237,7 +280,7 @@ class AuthSecurityTest {
     mockMvc
         .perform(
             get("/api/v1/subscriptions")
-                .header("Authorization", "Bearer <redacted>")
+                .header("Authorization", "Bearer test-token")
                 .header("X-Tenant-Id", TENANT_B))
         .andExpect(status().isForbidden());
   }
@@ -246,7 +289,7 @@ class AuthSecurityTest {
   void tokenWithoutTenantClaimCannotReachTenantEndpoints() throws Exception {
     decoderReturns(jwtWith(null, List.of("READ_ONLY")));
     mockMvc
-        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer <redacted>"))
+        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer test-token"))
         .andExpect(status().isForbidden());
   }
 
@@ -257,7 +300,7 @@ class AuthSecurityTest {
     decoderReturns(jwtWith(TENANT_A, List.of("READ_ONLY")));
     when(subscriptionService.listForTenant(TENANT_A)).thenReturn(List.of());
     mockMvc
-        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer <redacted>"))
+        .perform(get("/api/v1/subscriptions").header("Authorization", "Bearer test-token"))
         .andExpect(status().isOk())
         .andExpect(header().exists("X-Content-Type-Options"))
         .andExpect(header().exists("Content-Security-Policy"))
@@ -292,7 +335,7 @@ class AuthSecurityTest {
     mockMvc
         .perform(
             post("/api/v1/subscriptions")
-                .header("Authorization", "Bearer <redacted>")
+                .header("Authorization", "Bearer test-token")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"customerId\":\"c1\",\"planCode\":\"PRO_MONTHLY\",\"quantity\":1}"))
         .andExpect(status().isForbidden());

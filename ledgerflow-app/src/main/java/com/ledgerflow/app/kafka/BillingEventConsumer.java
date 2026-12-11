@@ -86,7 +86,7 @@ public class BillingEventConsumer {
     eventId.ifPresent(id -> processed.save(new ProcessedEvent(id)));
   }
 
-  public static Optional<String> extract(String json, String field) {
+  static Optional<String> extract(String json, String field) {
     if (json == null) return Optional.empty();
     String needle = "\"" + field + "\":";
     int i = json.indexOf(needle);

@@ -14,15 +14,15 @@ COPY ledger/pom.xml ledger/pom.xml
 COPY invoicing/pom.xml invoicing/pom.xml
 COPY reconciliation/pom.xml reconciliation/pom.xml
 COPY metering/pom.xml metering/pom.xml
+COPY metering-service/pom.xml metering-service/pom.xml
 COPY ledgerflow-app/pom.xml ledgerflow-app/pom.xml
 COPY billing-core/src billing-core/src
 COPY ledger/src ledger/src
 COPY invoicing/src invoicing/src
 COPY reconciliation/src reconciliation/src
 COPY metering/src metering/src
-COPY ledgerflow-app/src ledgerflow-app/src
-COPY metering-service/pom.xml metering-service/pom.xml
 COPY metering-service/src metering-service/src
+COPY ledgerflow-app/src ledgerflow-app/src
 RUN mvn -q -pl ledgerflow-app -am -DskipTests package
 
 FROM eclipse-temurin:21-jre-alpine

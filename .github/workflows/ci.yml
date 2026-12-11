@@ -35,7 +35,7 @@ jobs:
           python -m openapi_spec_validator docs/openapi.yaml
           python3 scripts/check-openapi.py --spec docs/openapi.yaml \
             --java-roots ledgerflow-app/src/main/java billing-core/src/main/java \
-            invoicing/src/main/java ledger/src/main/java reconciliation/src/main/java \
+            invoicing/src/main/java payments/src/main/java ledger/src/main/java reconciliation/src/main/java \
             metering/src/main/java
 
   backend:
